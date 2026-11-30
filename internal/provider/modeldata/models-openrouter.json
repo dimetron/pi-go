@@ -1,6 +1,6 @@
 {
   "provider": "openrouter",
-  "fetched_at": "2026-11-22T00:00:00Z",
+  "fetched_at": "2026-11-30T00:00:00Z",
   "models": [
     {
       "id": "amazon/nova-2-lite-v1",
@@ -267,10 +267,12 @@
       "release_date": "2026-11-12"
     },
     {
-      "id": "google/gemini-4-neon"
+      "id": "google/gemini-4-neon",
+      "release_date": "2026-11-18"
     },
     {
-      "id": "google/gemini-4-neon:batch"
+      "id": "google/gemini-4-neon:batch",
+      "release_date": "2026-11-18"
     },
     {
       "id": "google/gemini-nano-banana-2.1",
@@ -345,6 +347,10 @@
       "release_date": "2025-07-30"
     },
     {
+      "id": "mistralai/codestral-2508:batch",
+      "release_date": "2025-07-30"
+    },
+    {
       "id": "mistralai/devstral-2512",
       "release_date": "2025-12-09"
     },
@@ -361,6 +367,10 @@
       "release_date": "2025-12-02"
     },
     {
+      "id": "mistralai/ministral-8b-2512:batch",
+      "release_date": "2025-12-02"
+    },
+    {
       "id": "mistralai/mistral-large",
       "release_date": "2024-02-26"
     },
@@ -373,12 +383,12 @@
       "release_date": "2025-12-02"
     },
     {
-      "id": "mistralai/mistral-large-4-0",
-      "release_date": "2026-10-06"
+      "id": "mistralai/mistral-large-2512:batch",
+      "release_date": "2025-12-02"
     },
     {
-      "id": "mistralai/mistral-medium-3",
-      "release_date": "2025-05-07"
+      "id": "mistralai/mistral-large-4-0",
+      "release_date": "2026-10-06"
     },
     {
       "id": "mistralai/mistral-medium-3-5",
@@ -387,10 +397,6 @@
     {
       "id": "mistralai/mistral-medium-3-5:batch",
       "release_date": "2026-04-30"
-    },
-    {
-      "id": "mistralai/mistral-medium-3.1",
-      "release_date": "2025-08-12"
     },
     {
       "id": "mistralai/mistral-nemo",
@@ -405,11 +411,16 @@
       "release_date": "2026-03-16"
     },
     {
+      "id": "mistralai/mistral-small-2603:batch",
+      "release_date": "2026-03-16"
+    },
+    {
       "id": "mistralai/mixtral-8x22b-instruct",
       "release_date": "2024-04-17"
     },
     {
-      "id": "mistralai/pixtral-large-2502"
+      "id": "mistralai/pixtral-large-2502",
+      "release_date": "2025-04-08"
     },
     {
       "id": "mistralai/voxtral-small-24b-2507",
@@ -703,28 +714,36 @@
       "release_date": "2026-10-26"
     },
     {
-      "id": "openai/gpt-6.2-astra"
+      "id": "openai/gpt-6.2-astra",
+      "release_date": "2026-11-17"
     },
     {
-      "id": "openai/gpt-6.2-astra-pro"
+      "id": "openai/gpt-6.2-astra-pro",
+      "release_date": "2026-11-17"
     },
     {
-      "id": "openai/gpt-6.2-astra-pro:batch"
+      "id": "openai/gpt-6.2-astra-pro:batch",
+      "release_date": "2026-11-17"
     },
     {
-      "id": "openai/gpt-6.2-astra:batch"
+      "id": "openai/gpt-6.2-astra:batch",
+      "release_date": "2026-11-17"
     },
     {
-      "id": "openai/gpt-6.2-sol"
+      "id": "openai/gpt-6.2-sol",
+      "release_date": "2026-11-17"
     },
     {
-      "id": "openai/gpt-6.2-sol-pro"
+      "id": "openai/gpt-6.2-sol-pro",
+      "release_date": "2026-11-17"
     },
     {
-      "id": "openai/gpt-6.2-sol-pro:batch"
+      "id": "openai/gpt-6.2-sol-pro:batch",
+      "release_date": "2026-11-17"
     },
     {
-      "id": "openai/gpt-6.2-sol:batch"
+      "id": "openai/gpt-6.2-sol:batch",
+      "release_date": "2026-11-17"
     },
     {
       "id": "openai/gpt-audio",
@@ -811,6 +830,14 @@
     {
       "id": "qwen/qwen3.8-27b",
       "release_date": "2026-08-14"
+    },
+    {
+      "id": "tencent/hy4-flash",
+      "release_date": "2026-11-16"
+    },
+    {
+      "id": "thinkingmachines/inkling-2-small",
+      "release_date": "2026-11-05"
     },
     {
       "id": "typesafe/jev-router"
@@ -950,6 +977,9 @@
     {
       "id": "~moonshotai/kimi-latest",
       "release_date": "2026-04-27"
+    },
+    {
+      "id": "~moonshotai/kimi-pro-latest"
     },
     {
       "id": "~openai/gpt-astra-latest",
