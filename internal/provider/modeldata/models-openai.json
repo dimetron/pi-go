@@ -1,15 +1,10 @@
 {
   "provider": "openai",
-  "fetched_at": "2026-11-14T00:00:00Z",
+  "fetched_at": "2026-12-04T00:00:00Z",
   "models": [
     {
       "id": "chat-latest",
       "owned_by": "system"
-    },
-    {
-      "id": "chatgpt-image-latest",
-      "owned_by": "system",
-      "release_date": "2025-12-16"
     },
     {
       "id": "gpt-4.1",
@@ -262,6 +257,11 @@
       "release_date": "2026-09-04"
     },
     {
+      "id": "gpt-6-astra-healthcare",
+      "owned_by": "system",
+      "release_date": "2026-09-04"
+    },
+    {
       "id": "gpt-6-luna",
       "owned_by": "system",
       "release_date": "2026-09-22"
@@ -277,9 +277,34 @@
       "release_date": "2026-09-29"
     },
     {
+      "id": "gpt-6.1-sol-healthcare",
+      "owned_by": "system",
+      "release_date": "2026-09-29"
+    },
+    {
       "id": "gpt-6.1-terra",
       "owned_by": "system",
       "release_date": "2026-10-26"
+    },
+    {
+      "id": "gpt-6.2-astra",
+      "owned_by": "system",
+      "release_date": "2026-11-17"
+    },
+    {
+      "id": "gpt-6.2-astra-healthcare",
+      "owned_by": "system",
+      "release_date": "2026-11-17"
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "owned_by": "system",
+      "release_date": "2026-11-17"
+    },
+    {
+      "id": "gpt-6.2-sol-healthcare",
+      "owned_by": "system",
+      "release_date": "2026-11-17"
     },
     {
       "id": "gpt-audio",
@@ -302,12 +327,11 @@
       "owned_by": "system"
     },
     {
-      "id": "gpt-image-1.5",
-      "owned_by": "system",
-      "release_date": "2025-11-25"
+      "id": "gpt-live-1",
+      "owned_by": "system"
     },
     {
-      "id": "gpt-live-1",
+      "id": "gpt-live-1.1",
       "owned_by": "system"
     },
     {
