@@ -731,6 +731,13 @@ Pi supports the [Model Context Protocol](https://modelcontextprotocol.io/). Use 
         "url": "https://mcp.tavily.com/mcp/?tavilyApiKey=${TAVILY_API_KEY}"
       },
       {
+        "name": "floo",
+        "url": "https://api.getfloo.com/mcp",
+        "headers": {
+          "Authorization": "Bearer ${FLOO_KEY}"
+        }
+      },
+      {
         "name": "filesystem",
         "command": "npx",
         "args": [
@@ -752,6 +759,12 @@ Or in standalone `~/.pi-go/mcp.json` (Claude Desktop compatible format):
     "tavily-search": {
       "url": "https://mcp.tavily.com/mcp/?tavilyApiKey=${TAVILY_API_KEY}"
     },
+    "floo": {
+      "url": "https://api.getfloo.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${FLOO_KEY}"
+      }
+    },
     "filesystem": {
       "command": "npx",
       "args": [
@@ -771,10 +784,13 @@ Or in standalone `~/.pi-go/mcp.json` (Claude Desktop compatible format):
 
 **Environment variable substitution:** Pi automatically expands `${ENV_VAR}` patterns in server URLs using `.pi-go/.env`
 
+The `floo` entry above connects to [Floo](https://getfloo.com/docs/guides/mcp), a remote Streamable HTTP MCP server for building and running production web apps with your agent: hosting, Postgres, auth, scheduled jobs and storage, managed through MCP. Set `FLOO_KEY` to your Floo API key (OAuth is also supported); the key is sent as the `Authorization: Bearer` header shown above, never as a literal value in the config.
+
 Or manage servers from the command line instead of editing JSON:
 
 ```bash
 pi mcp add superlogical --url https://www.superlogical.com/rex/community-mcp
+pi mcp add floo --url https://api.getfloo.com/mcp --header "Authorization=Bearer ${FLOO_KEY}"
 pi mcp login superlogical        # authorize it now, ahead of any session
 pi mcp list                      # what pi would load, with transport and auth state
 pi mcp remove superlogical
