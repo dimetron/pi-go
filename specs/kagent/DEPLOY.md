@@ -73,6 +73,22 @@ env:
     value: http://kagent-controller.<namespace>:8083   # gRPC, not HTTP
 ```
 
+An `http://` or `https://` prefix is accepted and stripped: the variable is
+usually written as the controller's URL, while the connection is plaintext
+gRPC. `kagent.NormalizeAddress` drops that scheme (and any trailing slash) and
+leaves real gRPC targets such as `dns:///` alone. Before that, an `http://`
+address reached gRPC unchanged and failed **every** turn on kagent 1.0.1 with
+
+```text
+failed to create task: kagent task store: create: rpc error: code = Unavailable
+desc = invalid target address http://kagent-controller.<namespace>:8083,
+error info: address http://kagent-controller.<namespace>:8083:443:
+too many colons in address
+```
+
+which names neither the variable nor the fix. The address in use is now logged
+at startup as `a2a task store: <target>` so the next failure is traceable.
+
 Verified by A/B on one cluster: `kagent: {}` failed, `byo: {}` alone still
 failed, and `byo: {}` plus this variable produced a `TASK_STATE_COMPLETED` row
 in `kagent.session_task` and a clean reply. Treat the variable as **required**

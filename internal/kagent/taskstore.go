@@ -64,7 +64,12 @@ const RuntimeActorTokenPlaceholder = "placeholder"
 
 // Config configures a Client.
 type Config struct {
-	// Address is the kagent API gRPC address, e.g. "kagent-controller:8083".
+	// Address is the kagent API gRPC address. It takes a gRPC target, not a URL:
+	// "kagent-controller:8083", optionally with a scheme such as
+	// "dns:///kagent-controller:8083" or "passthrough:///bufnet". An http:// or
+	// https:// prefix is accepted for convenience and reduced to host:port,
+	// because that is how the kagent controller address is usually written in
+	// documentation and in Harness env — see NormalizeAddress.
 	Address string
 	// IdentityDir is the Substrate identity directory. Default IdentityDir.
 	IdentityDir string
@@ -110,12 +115,40 @@ func (c *Client) LastVersion(id a2a.TaskID) sdktaskstore.TaskVersion {
 
 var _ sdktaskstore.Store = (*Client)(nil)
 
+// NormalizeAddress converts an address into the gRPC target New dials.
+//
+// grpc.NewClient does not validate its target. An unsupported scheme is read as
+// a literal host, so "http://controller:8083" survives as that whole string and
+// the dialer appends a port to it, failing on the first RPC with
+//
+//	rpc error: code = Unavailable desc = invalid target address
+//	http://controller:8083, error info: address http://controller:8083:443:
+//	too many colons in address
+//
+// which names neither the variable nor the fix. An http:// or https:// prefix
+// is how the controller address is written in kagent's own documentation and
+// Harness examples, while the TaskStoreService connection is plaintext gRPC, so
+// the scheme carries no meaning here and is dropped. Any other scheme (dns:///,
+// passthrough:///unix://) is a real gRPC target and is left alone.
+func NormalizeAddress(address string) string {
+	s := strings.TrimSpace(address)
+	for _, prefix := range []string{"http://", "https://"} {
+		if len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix) {
+			s = s[len(prefix):]
+			break
+		}
+	}
+	// A trailing slash is a path, which a gRPC target cannot carry.
+	return strings.TrimSuffix(strings.TrimSpace(s), "/")
+}
+
 // New dials the kagent API and returns a task store bound to one runtime actor.
 //
 // The connection is lazy: grpc.NewClient does not connect until the first RPC,
 // so New succeeds even while the controller is starting.
 func New(cfg Config) (*Client, error) {
-	if cfg.Address == "" {
+	address := NormalizeAddress(cfg.Address)
+	if address == "" {
 		return nil, errors.New("kagent task store: address is required")
 	}
 	dir := cfg.IdentityDir
@@ -125,9 +158,9 @@ func New(cfg Config) (*Client, error) {
 	opts := append([]grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 	}, cfg.DialOptions...)
-	conn, err := grpc.NewClient(cfg.Address, opts...)
+	conn, err := grpc.NewClient(address, opts...)
 	if err != nil {
-		return nil, fmt.Errorf("kagent task store: dial %s: %w", cfg.Address, err)
+		return nil, fmt.Errorf("kagent task store: dial %s: %w", address, err)
 	}
 	return &Client{
 		store:   runtimev1.NewTaskStoreServiceClient(conn),
