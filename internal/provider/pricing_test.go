@@ -17,8 +17,9 @@ func TestCostForExactMatch(t *testing.T) {
 	if !ok {
 		t.Fatal("CostFor(openai, gpt-5.6-sol) not found")
 	}
-	if m.Input != 4 || m.Output != 20 {
-		t.Errorf("gpt-5.6-sol rates = %+v, want input 4 output 20", m)
+	// Raised from 4/20 in the 2026-12-11 models.dev snapshot.
+	if m.Input != 5 || m.Output != 30 {
+		t.Errorf("gpt-5.6-sol rates = %+v, want input 5 output 30", m)
 	}
 	if len(m.Tiers) != 1 || m.Tiers[0].ContextOver != 272000 {
 		t.Errorf("gpt-5.6-sol tiers = %+v, want one 272k tier", m.Tiers)
@@ -86,8 +87,19 @@ func TestCostForCaseInsensitive(t *testing.T) {
 	if !ok {
 		t.Fatal("CostFor(OpenAI, GPT-5.6-SOL) not found")
 	}
-	if m.Input != 4 {
-		t.Errorf("rates = %+v, want input 4", m)
+	// Compare against the exact-case lookup rather than a literal rate: this
+	// test is about the lookup being case-insensitive, and a hard-coded price
+	// turns every models.dev price change into a test failure that has nothing
+	// to do with the behavior under test.
+	exact, ok := CostFor("openai", "gpt-5.6-sol")
+	if !ok {
+		t.Fatal("CostFor(openai, gpt-5.6-sol) not found")
+	}
+	if m.Input != exact.Input || m.Output != exact.Output {
+		t.Errorf("case-insensitive rates = %+v, want the same rates as the exact-case lookup %+v", m, exact)
+	}
+	if m.Input <= 0 {
+		t.Errorf("rates = %+v, want a positive input price", m)
 	}
 }
 
@@ -204,9 +216,11 @@ func TestModelReleaseDate(t *testing.T) {
 func TestShouldFilterModel(t *testing.T) {
 	withTempCacheDir(t)
 	ref := time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC)
-	// gpt-image-1-mini is deprecated, released 2025-09-26 (>1y before ref), no price.
-	if !ShouldFilterModel("openai", "gpt-image-1-mini", ref) {
-		t.Error("gpt-image-1-mini should be filtered (deprecated, old, unpriced)")
+	// gpt-image-2 is deprecated, released 2026-04-21 (>1y before ref), no price.
+	// It replaced gpt-image-1-mini as this fixture when the 2026-12-11 models.dev
+	// snapshot dropped that model from its openai list.
+	if !ShouldFilterModel("openai", "gpt-image-2", ref) {
+		t.Error("gpt-image-2 should be filtered (deprecated, old, unpriced)")
 	}
 	// A priced deprecated model is not filtered.
 	if ShouldFilterModel("openai", "gpt-5.5", ref) {
