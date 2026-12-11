@@ -408,3 +408,57 @@ func TestFromStoredRejectsEmpty(t *testing.T) {
 		t.Fatal("fromStored with no task should fail")
 	}
 }
+
+// The controller address is written as an HTTP URL in kagent's documentation,
+// in the pi-go Harness, and in the Agent Substrate guides, but the runtime
+// contract is plaintext gRPC. Passing it through unchanged makes grpc.NewClient
+// read "http://" as part of a host and fail on the first RPC with "too many
+// colons in address", naming neither the variable nor the fix. Verified against
+// kagent 1.0.1 on Agent Substrate: an http:// address failed every turn that
+// way, and the same address without the scheme worked.
+func TestNormalizeAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"bare host:port", "kagent-controller.kagent.svc.cluster.local:8083", "kagent-controller.kagent.svc.cluster.local:8083"},
+		{"http scheme", "http://kagent-controller.kagent.svc.cluster.local:8083", "kagent-controller.kagent.svc.cluster.local:8083"},
+		{"https scheme", "https://kagent-controller:8083", "kagent-controller:8083"},
+		{"upper-case scheme", "HTTP://kagent-controller:8083", "kagent-controller:8083"},
+		{"trailing slash", "http://kagent-controller:8083/", "kagent-controller:8083"},
+		{"surrounding space", "  http://kagent-controller:8083  ", "kagent-controller:8083"},
+		// A scheme gRPC understands must survive: dropping it would silently
+		// change how the name is resolved.
+		{"dns scheme", "dns:///kagent-controller:8083", "dns:///kagent-controller:8083"},
+		{"passthrough scheme", "passthrough:///bufnet", "passthrough:///bufnet"},
+		{"unix scheme", "unix:///tmp/kagent.sock", "unix:///tmp/kagent.sock"},
+		{"empty", "", ""},
+		{"only space", "   ", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NormalizeAddress(tc.in); got != tc.want {
+				t.Fatalf("NormalizeAddress(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+// An http:// address must reach gRPC as host:port, not as a URL. The live
+// failure quoted the target verbatim — "invalid target address
+// http://<controller>:8083 ... too many colons in address" — so the target
+// grpc.NewClient received is the thing that was wrong.
+func TestNewStripsHTTPSchemeFromAddress(t *testing.T) {
+	client, err := New(Config{
+		Address:   "http://kagent-controller.kagent.svc.cluster.local:8083",
+		SessionID: testSessionID,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	if want := "kagent-controller.kagent.svc.cluster.local:8083"; client.conn.Target() != want {
+		t.Fatalf("grpc target = %q, want %q", client.conn.Target(), want)
+	}
+}

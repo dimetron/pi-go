@@ -111,6 +111,14 @@ func runA2AServer(cmd *cobra.Command, _ []string) error {
 		}
 		defer func() { _ = store.Close() }()
 		tasks = store
+		// The dial is lazy, so a target this process cannot use does not fail
+		// here: it fails on the first turn with a message from the gRPC
+		// transport. Recording the target makes that failure traceable to the
+		// variable that produced it.
+		if logger != nil {
+			logger.Log(ctx, slog.LevelInfo, "a2a task store: "+kagent.NormalizeAddress(tasksURL),
+				"source", "env KAGENT_TASK_STORE_ADDRESS", "configured", tasksURL)
+		}
 	}
 
 	if err := a2aserver.Serve(ctx, a2aserver.ServeConfig{
