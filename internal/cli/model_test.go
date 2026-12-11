@@ -367,10 +367,12 @@ func TestPriceAmount(t *testing.T) {
 }
 
 func TestEnrichAndFilterModels(t *testing.T) {
-	// gpt-image-1-mini is deprecated, released 2025-09-26, unpriced — filtered.
+	// gpt-image-2 is deprecated, released 2026-04-21, unpriced — filtered.
 	// gpt-5.5 is priced and current — kept, with its release date annotated.
+	// gpt-image-2 replaced gpt-image-1-mini as this fixture when the 2026-12-11
+	// models.dev snapshot dropped that model from its openai list.
 	in := []provider.ModelInfo{
-		{ID: "gpt-image-1-mini"},
+		{ID: "gpt-image-2"},
 		{ID: "gpt-5.5"},
 	}
 	out := enrichAndFilterModels("openai", in)

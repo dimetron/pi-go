@@ -1,5 +1,5 @@
 {
- "fetched_at": "2026-11-22T00:00:00Z",
+ "fetched_at": "2026-12-11T00:00:00Z",
  "models": {
   "beam": {
    "cache_read": 0.015,
@@ -15,6 +15,11 @@
    "cache_read": 0.003,
    "input": 0.15,
    "output": 0.6
+  },
+  "ergo": {
+   "cache_read": 0.033,
+   "input": 1.1,
+   "output": 3.3
   },
   "gemma4": {
    "cache_read": 0.05,
@@ -35,6 +40,11 @@
    "cache_read": 0.03,
    "input": 0.15,
    "output": 0.5
+  },
+  "glm-5.4": {
+   "cache_read": 0.26,
+   "input": 1.4,
+   "output": 4.4
   },
   "gpt-oss:120b": {
    "cache_read": 0.014,
