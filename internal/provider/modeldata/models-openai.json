@@ -1,6 +1,6 @@
 {
   "provider": "openai",
-  "fetched_at": "2026-12-11T00:00:00Z",
+  "fetched_at": "2026-12-12T00:00:00Z",
   "models": [
     {
       "id": "chat-latest",
@@ -90,46 +90,6 @@
       "id": "gpt-4o-transcribe-diarize",
       "owned_by": "system",
       "release_date": "2024-05-13"
-    },
-    {
-      "id": "gpt-5",
-      "owned_by": "system",
-      "release_date": "2025-08-07"
-    },
-    {
-      "id": "gpt-5-2025-08-07",
-      "owned_by": "system",
-      "release_date": "2025-08-07"
-    },
-    {
-      "id": "gpt-5-mini",
-      "owned_by": "system",
-      "release_date": "2025-08-07"
-    },
-    {
-      "id": "gpt-5-mini-2025-08-07",
-      "owned_by": "system",
-      "release_date": "2025-08-07"
-    },
-    {
-      "id": "gpt-5-nano",
-      "owned_by": "system",
-      "release_date": "2025-08-07"
-    },
-    {
-      "id": "gpt-5-nano-2025-08-07",
-      "owned_by": "system",
-      "release_date": "2025-08-07"
-    },
-    {
-      "id": "gpt-5-pro",
-      "owned_by": "system",
-      "release_date": "2025-10-06"
-    },
-    {
-      "id": "gpt-5-pro-2025-10-06",
-      "owned_by": "system",
-      "release_date": "2025-10-06"
     },
     {
       "id": "gpt-5-search-api",
@@ -259,10 +219,15 @@
     {
       "id": "gpt-6-astra-healthcare",
       "owned_by": "system",
-      "release_date": "2026-09-04"
+      "release_date": "2026-11-24"
     },
     {
       "id": "gpt-6-luna",
+      "owned_by": "system",
+      "release_date": "2026-09-22"
+    },
+    {
+      "id": "gpt-6-luna-healthcare",
       "owned_by": "system",
       "release_date": "2026-09-22"
     },
@@ -279,10 +244,15 @@
     {
       "id": "gpt-6.1-sol-healthcare",
       "owned_by": "system",
-      "release_date": "2026-09-29"
+      "release_date": "2026-11-24"
     },
     {
       "id": "gpt-6.1-terra",
+      "owned_by": "system",
+      "release_date": "2026-10-26"
+    },
+    {
+      "id": "gpt-6.1-terra-healthcare",
       "owned_by": "system",
       "release_date": "2026-10-26"
     },
@@ -294,7 +264,7 @@
     {
       "id": "gpt-6.2-astra-healthcare",
       "owned_by": "system",
-      "release_date": "2026-11-17"
+      "release_date": "2026-11-24"
     },
     {
       "id": "gpt-6.2-sol",
@@ -304,7 +274,15 @@
     {
       "id": "gpt-6.2-sol-healthcare",
       "owned_by": "system",
-      "release_date": "2026-11-17"
+      "release_date": "2026-11-24"
+    },
+    {
+      "id": "gpt-6.3-astra",
+      "owned_by": "system"
+    },
+    {
+      "id": "gpt-6.3-astra-healthcare",
+      "owned_by": "system"
     },
     {
       "id": "gpt-audio",
@@ -352,13 +330,11 @@
     },
     {
       "id": "gpt-realtime-2.1",
-      "owned_by": "system",
-      "release_date": "2026-07-06"
+      "owned_by": "system"
     },
     {
       "id": "gpt-realtime-2.1-mini",
-      "owned_by": "system",
-      "release_date": "2026-07-06"
+      "owned_by": "system"
     },
     {
       "id": "gpt-realtime-2025-08-28",
@@ -383,26 +359,6 @@
     {
       "id": "gpt-transcribe",
       "owned_by": "system"
-    },
-    {
-      "id": "o3",
-      "owned_by": "system",
-      "release_date": "2025-04-16"
-    },
-    {
-      "id": "o3-2025-04-16",
-      "owned_by": "system",
-      "release_date": "2025-04-16"
-    },
-    {
-      "id": "o3-pro",
-      "owned_by": "system",
-      "release_date": "2025-06-10"
-    },
-    {
-      "id": "o3-pro-2025-06-10",
-      "owned_by": "system",
-      "release_date": "2025-06-10"
     },
     {
       "id": "omni-moderation-2024-09-26",
