@@ -263,7 +263,20 @@ func generate(root string, fetch liveFetcher) (string, error) {
 	for _, name := range order {
 		for _, spec := range providers {
 			if spec.name == name {
+				// Sections must be separated by a blank line. A fetched section
+				// ends with one (writeTable writes it), but a carried-over body
+				// need not: reading the document strips the blank line before
+				// the next heading, so its body ends flush against the last row.
+				// Joining that to a heading produces "| decision |## OpenRouter",
+				// one line — and the leading "|" makes markdown swallow the
+				// heading as a table row, silently deleting the section.
+				if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n\n") {
+					b.WriteString("\n")
+				}
 				b.WriteString(sections[name])
+				if !strings.HasSuffix(sections[name], "\n") {
+					b.WriteString("\n")
+				}
 				break
 			}
 		}

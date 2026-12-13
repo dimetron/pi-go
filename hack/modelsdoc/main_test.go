@@ -80,6 +80,49 @@ func TestMissingProviderKeepsExistingSection(t *testing.T) {
 	}
 }
 
+// TestCarriedOverSectionDoesNotSwallowNextHeading pins the join between a
+// carried-over section and the one after it. Reading the document into sections
+// strips the blank line that preceded each heading, so a carried-over body comes
+// back ending flush against its last table row. Concatenating that straight into
+// the following provider's heading produced "| decision |## OpenRouter — 250
+// models" — one line, where the leading "|" makes markdown parse the heading as a
+// table row. The section then vanishes from the rendered document while the
+// overview table keeps linking to its anchor.
+//
+// Both providers are carried over on purpose: the order is fixed by the provider
+// list, so Ollama's body must be followed by OpenRouter's, which is what the real
+// document does when OpenRouter cannot be fetched. Ollama sits last in the list,
+// so a fetched final provider hides the defect.
+func TestCarriedOverSectionDoesNotSwallowNextHeading(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "MODELS.md", "# Supported Models\n\nLast updated: 2020-01-01\n\n"+
+		"## Ollama — 1 models\n\n| Model | Release |\n|---|---|\n| tev1 | 2020-01-01 |\n\n"+
+		"## OpenRouter — 2 models\n\n| Model | Release |\n|---|---|\n| meta/muse | 2020-01-01 |\n\n"+
+		"## Updating This File\n\nprose\n")
+
+	doc, err := generate(root, func(name string) ([]provider.ModelInfo, error) {
+		if name == "anthropic" {
+			return []provider.ModelInfo{{ID: "claude-a", ReleaseDate: "2020-01-01"}}, nil
+		}
+		return nil, errors.New("no key for " + name)
+	})
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+
+	if !strings.Contains(doc, "## OpenRouter — 2 models") {
+		t.Fatalf("carried-over OpenRouter heading was lost:\n%s", doc)
+	}
+	for _, line := range strings.Split(doc, "\n") {
+		if strings.Contains(line, "## ") && !strings.HasPrefix(line, "## ") {
+			t.Errorf("heading is not at the start of its line: %q", line)
+		}
+	}
+	if !strings.Contains(doc, "\n\n## OpenRouter — 2 models") {
+		t.Errorf("carried-over section does not end with a blank line before the next heading:\n%s", doc)
+	}
+}
+
 // TestAllProvidersFailIsAnError guards the case where nothing could be
 // fetched: writing a document with no provider sections would replace a good
 // reference with an empty one.
