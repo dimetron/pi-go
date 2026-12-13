@@ -6,7 +6,7 @@ Source:
 - Repository: https://github.com/simonw/llm-prices
 - Data path: `data/openai.json`, `data/anthropic.json`
 - Retrieved from the `main` branch during development for this change.
-- Blob SHAs: `openai.json` 44ee7f1a4d3dd8403bf36d350e40f3e987903222, `anthropic.json` 8171c463aca64ccc619ec15bf7bc7a5917f2d8ed.
+- Blob SHAs: `openai.json` 219fa9f99888ebbeaccfd607b06344f2e6501e04, `anthropic.json` e2d4cbcd4f45e36d753ec9580b012beec1248593.
 
 Usage:
 - `llm-prices-openai.json` and `llm-prices-anthropic.json` provide known model IDs for validation.

@@ -97,6 +97,37 @@ for pigo, srcid in provs.items():
 if not out["providers"]:
     sys.exit("FAILED: no supported priced models in API")
 
+# Curated overrides: models a provider still serves but models.dev no longer
+# publishes a rate for. The listing catalog (models-<provider>.json) and the
+# pricing snapshot are refreshed from different sources, so a model can survive
+# in the former while disappearing from the latter. Prefix matching in
+# lookupPricing then resolves nothing, and the model silently drops out of cost
+# estimation and out of the "Price" column, while still being offered.
+#
+# Without this, OpenAI's gpt-5-search-api lost its rate when models.dev dropped
+# the general gpt-5 entry it used to inherit from. The rate below is the one
+# llm-prices carries for the same model.
+#
+# Entries here are added only when the model is absent from the API response, so
+# upstream always wins once it publishes the model again — this is a floor, not
+# an override.
+curated = {
+    "openai": {
+        "gpt-5-search-api": {
+            "input": 1.25,
+            "output": 10,
+            "cache_read": 0.125,
+            "release_date": "2025-08-07",
+            "text_output": True,
+        },
+    },
+}
+for pigo, entries in curated.items():
+    prov = out["providers"].setdefault(pigo, {})
+    for mid, entry in entries.items():
+        if mid not in prov:
+            prov[mid] = entry
+
 with open(dst, "w") as f:
     json.dump(out, f, indent=1)
     f.write("\n")
