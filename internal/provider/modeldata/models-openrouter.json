@@ -1,6 +1,6 @@
 {
   "provider": "openrouter",
-  "fetched_at": "2026-12-12T00:00:00Z",
+  "fetched_at": "2026-12-15T00:00:00Z",
   "models": [
     {
       "id": "amazon/ergo-1.0",
@@ -125,6 +125,10 @@
     {
       "id": "deepseek/deepseek-v4.1-flash-1017",
       "release_date": "2026-10-17"
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash-1214",
+      "release_date": "2026-09-10"
     },
     {
       "id": "fireworks/ember-1",
@@ -714,10 +718,12 @@
       "release_date": "2026-11-17"
     },
     {
-      "id": "openai/gpt-6.3-astra"
+      "id": "openai/gpt-6.3-astra",
+      "release_date": "2026-12-11"
     },
     {
-      "id": "openai/gpt-6.3-astra:batch"
+      "id": "openai/gpt-6.3-astra:batch",
+      "release_date": "2026-12-11"
     },
     {
       "id": "openai/gpt-audio",

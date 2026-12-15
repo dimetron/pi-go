@@ -5,7 +5,7 @@ each provider currently serves is listed below. Prices are USD per 1M tokens
 (input/output), from the embedded models.dev snapshot; a `—` means the
 snapshot has no entry for that model.
 
-Last updated: 2026-12-13
+Last updated: 2026-12-15
 
 ## Providers
 
@@ -17,7 +17,7 @@ Last updated: 2026-12-13
 | [Mistral](#mistral) | 37 models | `MISTRAL_API_KEY` |
 | [xAI](#xai) | 7 models | `XAI_API_KEY` |
 | [Ollama](#ollama) | 18 models | local daemon; no key needed |
-| [OpenRouter](#openrouter) | 250 models | `OPENROUTER_API_KEY` |
+| [OpenRouter](#openrouter) | 251 models | `OPENROUTER_API_KEY` |
 | [Agentgateway](#agentgateway) | 25 routes | local gateway |
 | [Azure](#azure) | 31 deployments | `AZUREOPENAI_API_KEY`; names are per-subscription |
 
@@ -535,12 +535,13 @@ API key: `OPENROUTER_API_KEY`.
 | openrouter/pareto-code | — | — |
 | typesafe/jev-router | — | — |
 
-## OpenRouter — 250 models
+## OpenRouter — 251 models
 
 API key: `OPENROUTER_API_KEY`.
 
 | Model | Release | Price (in/out per 1M) |
 |---|---|---|
+| deepseek/deepseek-v4.1-flash-1214 | 2026-12-14 | $0.10/$0.40 |
 | openai/gpt-6.3-astra | 2026-12-11 | $8.00/$40.00 |
 | openai/gpt-6.3-astra:batch | 2026-12-11 | $8.00/$40.00 |
 | google/gemini-nano-banana-3 | 2026-12-08 | $1.50/$7.50 |
@@ -550,7 +551,7 @@ API key: `OPENROUTER_API_KEY`.
 | ~google/gemini-carbon-latest | 2026-11-30 | $4.00/$20.00 |
 | ~google/gemini-hydrogen-latest | 2026-11-30 | $1.50/$7.50 |
 | ~google/gemini-neon-latest | 2026-11-30 | $3.00/$15.00 |
-| ~moonshotai/kimi-pro-latest | 2026-11-30 | $0.24/$8.15 |
+| ~moonshotai/kimi-pro-latest | 2026-11-30 | $0.21/$8.10 |
 | z-ai/glm-5.4 | 2026-11-23 | $1.40/$4.40 |
 | google/gemini-4-neon | 2026-11-18 | $3.00/$15.00 |
 | google/gemini-4-neon:batch | 2026-11-18 | $3.00/$15.00 |
@@ -577,9 +578,9 @@ API key: `OPENROUTER_API_KEY`.
 | openai/gpt-6.1-terra-pro | 2026-10-26 | $1.00/$5.00 |
 | openai/gpt-6.1-terra-pro:batch | 2026-10-26 | $1.00/$5.00 |
 | openai/gpt-6.1-terra:batch | 2026-10-26 | $1.00/$5.00 |
-| moonshotai/kimi-k3.1-pro | 2026-10-23 | $0.25/$8.10 |
+| moonshotai/kimi-k3.1-pro | 2026-10-23 | $0.21/$8.10 |
 | minimax/minimax-m3.1-flash | 2026-10-19 | $0.07/$0.30 |
-| deepseek/deepseek-v4.1-flash-1017 | 2026-10-17 | $0.15/$0.60 |
+| deepseek/deepseek-v4.1-flash-1017 | 2026-10-17 | $0.04/$0.50 |
 | meta/muse-spark-open | 2026-10-15 | $1.25/$4.25 |
 | google/gemini-4-argon | 2026-10-13 | $4.00/$20.00 |
 | google/gemini-4-argon:batch | 2026-10-13 | $4.00/$20.00 |
@@ -609,12 +610,12 @@ API key: `OPENROUTER_API_KEY`.
 | x-ai/grok-4.7 | 2026-09-21 | $2.00/$6.00 |
 | x-ai/grok-4.7:batch | 2026-09-21 | $2.00/$6.00 |
 | z-ai/glm-5.3-flashx | 2026-09-18 | $0.37/$1.25 |
-| ~deepseek/deepseek-flash-latest | 2026-09-14 | $0.03/$0.26 |
+| ~deepseek/deepseek-flash-latest | 2026-09-14 | $0.10/$0.40 |
 | ~openai/gpt-astra-latest | 2026-09-11 | $8.00/$40.00 |
 | ~openai/gpt-luna-latest | 2026-09-11 | $0.10/$0.50 |
 | ~openai/gpt-sol-latest | 2026-09-11 | $2.00/$10.00 |
 | ~openai/gpt-terra-latest | 2026-09-11 | $1.00/$5.00 |
-| deepseek/deepseek-v4.1-flash | 2026-09-10 | $0.14/$0.42 |
+| deepseek/deepseek-v4.1-flash | 2026-09-10 | $0.05/$0.48 |
 | openai/gpt-6-astra | 2026-09-04 | $10.00/$50.00 |
 | openai/gpt-6-astra-pro | 2026-09-04 | $10.00/$50.00 |
 | openai/gpt-6-astra-pro:batch | 2026-09-04 | $10.00/$50.00 |
@@ -625,18 +626,18 @@ API key: `OPENROUTER_API_KEY`.
 | anthropic/claude-fable-5.1 | 2026-09-01 | $10.00/$50.00 |
 | anthropic/claude-fable-5.1:batch | 2026-09-01 | $10.00/$50.00 |
 | google/gemini-omni-1.1-flash | 2026-08-27 | $1.50/$9.00 |
-| ~z-ai/glm-flash-latest | 2026-08-27 | $0.04/$0.08 |
-| z-ai/glm-5.3-flash | 2026-08-26 | $0.07/$0.24 |
-| ~z-ai/glm-latest | 2026-08-19 | $1.20/$4.00 |
-| qwen/qwen3.8-27b | 2026-08-14 | $0.06/$1.96 |
+| ~z-ai/glm-flash-latest | 2026-08-27 | $0.04/$0.18 |
+| z-ai/glm-5.3-flash | 2026-08-26 | $0.04/$0.18 |
+| ~z-ai/glm-latest | 2026-08-19 | $1.40/$4.40 |
+| qwen/qwen3.8-27b | 2026-08-14 | $0.04/$1.50 |
 | z-ai/glm-5.3 | 2026-08-14 | $0.07/$1.40 |
 | google/gemini-3.7-flash | 2026-08-13 | $0.75/$3.75 |
 | google/gemini-3.7-flash:batch | 2026-08-13 | $0.75/$3.75 |
 | qwen/qwen3.8-2.4t-a95b | 2026-08-12 | $2.00/$6.00 |
 | x-ai/grok-4.6 | 2026-08-12 | $2.00/$6.00 |
 | x-ai/grok-4.6:batch | 2026-08-12 | $2.00/$6.00 |
-| nvidia/nemotron-3.5-lightning | 2026-08-11 | $0.05/$0.16 |
-| ~deepseek/deepseek-v4-flash-latest | 2026-08-01 | $0.05/$0.27 |
+| nvidia/nemotron-3.5-lightning | 2026-08-11 | $0.03/$0.15 |
+| ~deepseek/deepseek-v4-flash-latest | 2026-08-01 | $0.06/$0.18 |
 | anthropic/claude-opus-5 | 2026-07-24 | $5.00/$25.00 |
 | anthropic/claude-opus-5:batch | 2026-07-24 | $5.00/$25.00 |
 | google/gemini-3.5-flash-lite | 2026-07-21 | $0.30/$2.50 |
@@ -661,7 +662,7 @@ API key: `OPENROUTER_API_KEY`.
 | anthropic/claude-sonnet-5 | 2026-06-30 | $2.00/$10.00 |
 | google/gemini-3.1-flash-lite-image | 2026-06-30 | $0.25/$1.50 |
 | google/gemini-3.1-flash-lite-image:batch | 2026-06-30 | $0.25/$1.50 |
-| z-ai/glm-5.2 | 2026-06-16 | $0.007/$5.80 |
+| z-ai/glm-5.2 | 2026-06-16 | $0.62/$2.42 |
 | anthropic/claude-fable-5 | 2026-06-09 | $10.00/$50.00 |
 | ~anthropic/claude-fable-latest | 2026-06-09 | $8.00/$40.00 |
 | nvidia/nemotron-3-ultra-550b-a55b | 2026-06-04 | $0.30/$1.20 |
@@ -680,10 +681,10 @@ API key: `OPENROUTER_API_KEY`.
 | ~anthropic/claude-sonnet-latest | 2026-04-27 | $2.00/$10.00 |
 | ~google/gemini-flash-latest | 2026-04-27 | $1.50/$7.50 |
 | ~google/gemini-pro-latest | 2026-04-27 | $4.00/$20.00 |
-| ~moonshotai/kimi-latest | 2026-04-27 | $0.19/$15.90 |
+| ~moonshotai/kimi-latest | 2026-04-27 | $1.50/$7.50 |
 | ~openai/gpt-mini-latest | 2026-04-27 | $0.75/$4.50 |
 | deepseek/deepseek-v4-flash | 2026-04-24 | $0.09/$0.18 |
-| deepseek/deepseek-v4-pro | 2026-04-24 | $0.89/$1.51 |
+| deepseek/deepseek-v4-pro | 2026-04-24 | $0.73/$1.58 |
 | openai/gpt-5.5 | 2026-04-23 | $5.00/$30.00 |
 | openai/gpt-5.5-pro | 2026-04-23 | $30.00/$180.00 |
 | openai/gpt-5.4-image-2 | 2026-04-21 | $8.00/$15.00 |
@@ -691,8 +692,8 @@ API key: `OPENROUTER_API_KEY`.
 | x-ai/grok-4.3 | 2026-04-17 | $1.25/$2.50 |
 | x-ai/grok-4.3:batch | 2026-04-17 | $1.25/$2.50 |
 | anthropic/claude-opus-4.7 | 2026-04-16 | $5.00/$25.00 |
-| z-ai/glm-5.1 | 2026-04-07 | $0.94/$2.95 |
-| google/gemma-4-26b-a4b-it | 2026-04-02 | $0.07/$0.20 |
+| z-ai/glm-5.1 | 2026-04-07 | $1.40/$4.40 |
+| google/gemma-4-26b-a4b-it | 2026-04-02 | $0.08/$0.23 |
 | google/gemma-4-26b-a4b-it:free | 2026-04-02 | $—/$— |
 | google/gemma-4-31b-it | 2026-04-02 | $0.20/$0.40 |
 | google/gemma-4-31b-it:free | 2026-04-02 | $—/$— |
@@ -720,7 +721,7 @@ API key: `OPENROUTER_API_KEY`.
 | openai/gpt-5.3-codex | 2026-02-05 | $1.75/$14.00 |
 | openrouter/free | 2026-02-01 | $—/$— |
 | moonshotai/kimi-k2.5 | 2026-01-27 | $0.50/$2.50 |
-| z-ai/glm-4.7 | 2025-12-22 | $0.40/$1.75 |
+| z-ai/glm-4.7 | 2025-12-22 | $0.60/$2.20 |
 | google/gemini-3-flash-preview | 2025-12-17 | $0.50/$3.00 |
 | google/gemini-3-flash-preview:batch | 2025-12-17 | $0.50/$3.00 |
 | openai/gpt-5.2 | 2025-12-11 | $1.75/$14.00 |
