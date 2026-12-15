@@ -1,6 +1,6 @@
 {
   "provider": "mistral",
-  "fetched_at": "2026-12-12T00:00:00Z",
+  "fetched_at": "2026-12-15T00:00:00Z",
   "models": [
     {
       "id": "codestral-2508",
@@ -56,7 +56,7 @@
     {
       "id": "magistral-medium-latest",
       "owned_by": "mistralai",
-      "release_date": "2025-03-17",
+      "release_date": "2026-04-28",
       "context_window": 262144,
       "capabilities": [
         "completion_chat",
