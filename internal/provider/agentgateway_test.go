@@ -630,3 +630,117 @@ func TestAgentGatewayGeminiWireNameHonorsRequestOverride(t *testing.T) {
 		})
 	}
 }
+
+// TestAgentGatewayMistralThinkingChunksInContent pins the bug the traces showed:
+// a gateway route serving a Mistral upstream returns reasoning inside `content`
+// as a typed chunk array, and openai-go leaves that array's raw JSON in its
+// string field, so without a decoder the transcript shows `[{...}][{...}]…`
+// instead of the answer.
+//
+// The route name is deliberately NOT mistral-shaped. agentgateway's own golden
+// fixture for this wire shape is a model called zai-glm-5-3, so a decoder gated
+// on the model name misses exactly the case that was observed. The decoder is
+// gated on the response shape instead.
+func TestAgentGatewayMistralThinkingChunksInContent(t *testing.T) {
+	modelNames := []string{"mistral/mistral-5-flash", "mistral-5-flash", "zai-glm-5-3"}
+	for _, modelName := range modelNames {
+		t.Run(modelName, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				chunks := []string{
+					`{"id":"s1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"first "}]}]}}]}`,
+					`{"id":"s1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"second"}]},{"type":"text","text":"Hello"}]}}]}`,
+					`{"id":"s1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":" world"}}]}`,
+					`{"id":"s1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}`,
+				}
+				for _, chunk := range chunks {
+					_, _ = w.Write([]byte("data: " + chunk + "\n\n"))
+				}
+				_, _ = w.Write([]byte("data: [DONE]\n\n"))
+			}))
+			defer srv.Close()
+
+			llm, err := NewAgentGateway(context.Background(), modelName, "gw-key", srv.URL, &LLMOptions{})
+			if err != nil {
+				t.Fatalf("NewAgentGateway error: %v", err)
+			}
+			req := &model.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hi"}}}}}
+			var thinking, answer strings.Builder
+			var last *model.LLMResponse
+			for resp, err := range llm.GenerateContent(context.Background(), req, true) {
+				if err != nil {
+					t.Fatalf("GenerateContent error: %v", err)
+				}
+				last = resp
+				if !resp.Partial || resp.Content == nil {
+					continue
+				}
+				for _, part := range resp.Content.Parts {
+					if part == nil {
+						continue
+					}
+					if resp.Content.Role == "thinking" {
+						thinking.WriteString(part.Text)
+					} else {
+						answer.WriteString(part.Text)
+					}
+				}
+			}
+
+			if thinking.String() != "first second" {
+				t.Errorf("streamed thinking = %q, want %q", thinking.String(), "first second")
+			}
+			if answer.String() != "Hello world" {
+				t.Errorf("streamed answer = %q, want %q", answer.String(), "Hello world")
+			}
+			if strings.Contains(answer.String(), `"type":"thinking"`) {
+				t.Errorf("raw thinking JSON leaked into the answer: %q", answer.String())
+			}
+			if last == nil || !last.TurnComplete {
+				t.Fatal("expected a final TurnComplete response")
+			}
+			if len(last.Content.Parts) == 0 || last.Content.Parts[0].Text != "Hello world" {
+				t.Errorf("final content = %+v, want the answer text intact", last.Content.Parts)
+			}
+		})
+	}
+}
+
+// TestAgentGatewayMistralThinkingChunksNonStreaming is the non-streaming half:
+// the whole chunk array arrives in one message.content string.
+func TestAgentGatewayMistralThinkingChunksNonStreaming(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"c1","object":"chat.completion","model":"zai-glm-5-3",` +
+			`"choices":[{"index":0,"message":{"role":"assistant","content":` + mistralThinkChunk +
+			`},"finish_reason":"stop"}],` +
+			`"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}`))
+	}))
+	defer srv.Close()
+
+	llm, err := NewAgentGateway(context.Background(), "zai-glm-5-3", "gw-key", srv.URL, &LLMOptions{})
+	if err != nil {
+		t.Fatalf("NewAgentGateway error: %v", err)
+	}
+	req := &model.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hi"}}}}}
+	var responses []*model.LLMResponse
+	for resp, err := range llm.GenerateContent(context.Background(), req, false) {
+		if err != nil {
+			t.Fatalf("GenerateContent error: %v", err)
+		}
+		responses = append(responses, resp)
+	}
+	if len(responses) != 1 {
+		t.Fatalf("expected 1 response, got %d", len(responses))
+	}
+	parts := responses[0].Content.Parts
+	if len(parts) != 2 {
+		t.Fatalf("expected thinking and answer parts, got %d: %+v", len(parts), parts)
+	}
+	if parts[0].Text != "step one step two" {
+		t.Errorf("thinking part = %q, want %q", parts[0].Text, "step one step two")
+	}
+	if parts[1].Text != "the answer" {
+		t.Errorf("answer part = %q, want %q", parts[1].Text, "the answer")
+	}
+}
