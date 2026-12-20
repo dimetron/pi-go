@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/dimetron/pi-go/internal/atif"
 )
 
 // MergeOptions controls MergeRemoteSessions.
@@ -150,7 +152,7 @@ func (r *mergeRunner) mergeSession(localDir, remoteDir string) error {
 
 // derivedFiles are per-session artifacts derived from events; they follow the
 // events winner rather than being merged themselves.
-var derivedFiles = []string{"trajectory.atif.json", "acp.jsonl"}
+var derivedFiles = []string{"trajectory.atif.json", atif.EventsFileName, "acp.jsonl"}
 
 // copyDerivedFiles copies the winner side's derived files over the local ones.
 func (r *mergeRunner) copyDerivedFiles(localDir, remoteDir string) error {

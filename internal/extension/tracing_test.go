@@ -102,11 +102,11 @@ func TestLLMSpanIsExportedWithUsage(t *testing.T) {
 	span := endedSpan(t, rec, "chat gpt-5.6-sol")
 
 	wantInts := map[string]int64{
-		"gen_ai.usage.input_tokens":        1200,
-		"gen_ai.usage.output_tokens":       340,
-		"gen_ai.usage.cached_input_tokens": 1024,
-		"gen_ai.usage.reasoning_tokens":    88,
-		"gen_ai.usage.total_tokens":        1540,
+		"gen_ai.usage.input_tokens":            1200,
+		"gen_ai.usage.output_tokens":           340,
+		"gen_ai.usage.cache_read.input_tokens": 1024,
+		"gen_ai.usage.reasoning.output_tokens": 88,
+		"gen_ai.usage.total_tokens":            1540,
 	}
 	for key, want := range wantInts {
 		if got := attrValue(t, span, key).AsInt64(); got != want {

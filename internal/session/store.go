@@ -275,16 +275,8 @@ func (s *FileService) Create(_ context.Context, req *session.CreateRequest) (*se
 		events:    nil,
 		state:     state,
 		updatedAt: now,
-		atifWriter: atif.NewWriter(
-			filepath.Join(sessionDir, "trajectory.atif.json"),
-			atif.SessionMeta{
-				SessionID: sessionID,
-				AgentName: meta.AppName,
-				Model:     meta.Model,
-				WorkDir:   meta.WorkDir,
-			},
-		),
 	}
+	sess.resetATIFWriters(sessionDir)
 	s.sessions[sessionID] = sess
 	s.evictCachedSessionsLocked()
 
@@ -475,7 +467,7 @@ func (s *FileService) Delete(ctx context.Context, req *session.DeleteRequest) er
 	return s.Archive(ctx, req)
 }
 
-func (s *FileService) AppendEvent(_ context.Context, curSession session.Session, event *session.Event) error {
+func (s *FileService) AppendEvent(ctx context.Context, curSession session.Session, event *session.Event) error {
 	if curSession == nil {
 		return fmt.Errorf("session is nil")
 	}
@@ -529,6 +521,11 @@ func (s *FileService) AppendEvent(_ context.Context, curSession session.Session,
 		}
 		// Link subagent trajectories if this event contains subagent tool responses.
 		sess.atifWriter.LinkSubagentTrajectories(event, sessionDir, s.baseDir)
+	}
+	if sess.atifEvents != nil {
+		if atifErr := sess.atifEvents.AppendEvent(ctx, event); atifErr != nil {
+			slog.Warn("atif: failed to append v2 event", "session", sessionID, "error", atifErr)
+		}
 	}
 
 	// Update meta.json with new timestamp.
@@ -623,16 +620,8 @@ func (s *FileService) loadSessionFromDisk(sessionID string, meta *Meta) (*fileSe
 		events:    events,
 		state:     make(map[string]any),
 		updatedAt: meta.UpdatedAt,
-		atifWriter: atif.NewWriter(
-			filepath.Join(sessionDir, "trajectory.atif.json"),
-			atif.SessionMeta{
-				SessionID: sessionID,
-				AgentName: meta.AppName,
-				Model:     meta.Model,
-				WorkDir:   meta.WorkDir,
-			},
-		),
 	}
+	sess.resetATIFWriters(sessionDir)
 	// Restore the in-memory state by replaying each event's StateDelta, then
 	// rebuild the ATIF trajectory in one shot. Both passes used to be inside a
 	// single per-event loop; the state merge stays per-event (it mutates
@@ -647,6 +636,11 @@ func (s *FileService) loadSessionFromDisk(sessionID string, meta *Meta) (*fileSe
 		if err := sess.atifWriter.AppendEvents(events); err != nil {
 			slog.Warn("atif: failed to rebuild trajectory on load", "session", sessionID, "error", err)
 		}
+	}
+	// A session recorded before pi-go wrote ATIF v2 has no events document;
+	// give it one from its history. Backfill leaves an existing document alone.
+	if err := sess.atifEvents.Backfill(events); err != nil {
+		slog.Warn("atif: failed to backfill events document", "session", sessionID, "error", err)
 	}
 	s.sessions[sessionID] = sess
 	s.evictCachedSessionsLocked()
@@ -688,6 +682,16 @@ func (s *FileService) SetSessionModel(sessionID, modelName string) error {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	sess.meta.Model = modelName
+	// The trajectory headers were written with the placeholder a session is
+	// created under; without this they would name the model "unknown" forever.
+	if sess.atifWriter != nil {
+		sess.atifWriter.SetModel(modelName)
+	}
+	if sess.atifEvents != nil {
+		if err := sess.atifEvents.SetModel(modelName); err != nil {
+			slog.Warn("atif: failed to record model", "session", sessionID, "error", err)
+		}
+	}
 	return writeMeta(filepath.Join(s.baseDir, sessionID), &sess.meta)
 }
 
@@ -714,6 +718,14 @@ func (s *FileService) SetSessionVersion(sessionID, version string) error {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	sess.meta.Version = version
+	if sess.atifWriter != nil {
+		sess.atifWriter.SetVersion(version)
+	}
+	if sess.atifEvents != nil {
+		if err := sess.atifEvents.SetVersion(version); err != nil {
+			slog.Warn("atif: failed to record version", "session", sessionID, "error", err)
+		}
+	}
 	return writeMeta(filepath.Join(s.baseDir, sessionID), &sess.meta)
 }
 
@@ -745,6 +757,11 @@ func (s *FileService) SetSessionProvider(sessionID, provider, baseURL string) er
 	defer sess.mu.Unlock()
 	sess.meta.Provider = provider
 	sess.meta.BaseURL = baseURL
+	if sess.atifEvents != nil {
+		if err := sess.atifEvents.SetProvider(provider); err != nil {
+			slog.Warn("atif: failed to record provider", "session", sessionID, "error", err)
+		}
+	}
 	return writeMeta(filepath.Join(s.baseDir, sessionID), &sess.meta)
 }
 
@@ -1022,6 +1039,63 @@ type fileSession struct {
 	state      map[string]any
 	updatedAt  time.Time
 	atifWriter *atif.Writer
+	// atifEvents appends the ATIF v2.0 events document. Unlike atifWriter it
+	// is never reset: the document is an append-only record of the session,
+	// so a clear or a compaction is written to it as an event.
+	atifEvents *atif.EventWriter
+}
+
+// atifMeta is what the trajectory writers need to know about the session.
+func (s *fileSession) atifMeta() atif.SessionMeta {
+	m := atif.SessionMeta{
+		SessionID: s.meta.ID,
+		AgentName: s.meta.AppName,
+		Version:   s.meta.Version,
+		Model:     s.meta.Model,
+		Provider:  s.meta.Provider,
+		WorkDir:   s.meta.WorkDir,
+	}
+	if s.meta.Host != nil {
+		m.OS, m.Arch = s.meta.Host.OS, s.meta.Host.Arch
+	}
+	if s.meta.Agent != nil {
+		m.ParentSessionID = s.meta.Agent.ParentID
+	}
+	return m
+}
+
+// resetATIFWriters gives the session a fresh v1 trajectory writer, whose step
+// numbering starts over, and an events writer if it has none yet.
+func (s *fileSession) resetATIFWriters(sessionDir string) {
+	meta := s.atifMeta()
+	s.atifWriter = atif.NewWriter(filepath.Join(sessionDir, "trajectory.atif.json"), meta)
+	if s.atifEvents == nil {
+		s.atifEvents = atif.NewEventWriter(filepath.Join(sessionDir, atif.EventsFileName), meta)
+	}
+}
+
+// recordCompaction writes a context rewrite to the events document.
+func (s *fileSession) recordCompaction(info atif.CompactionInfo) {
+	if s.atifEvents == nil {
+		return
+	}
+	if err := s.atifEvents.AppendCompaction(time.Now(), info); err != nil {
+		slog.Warn("atif: failed to record compaction", "session", s.meta.ID, "error", err)
+	}
+}
+
+// eventIDRange returns the IDs of the first and last events that have one.
+func eventIDRange(events []*session.Event) (first, last string) {
+	for _, ev := range events {
+		if ev == nil || ev.ID == "" || ev.ID == atif.CompactionSummaryEventID {
+			continue
+		}
+		if first == "" {
+			first = ev.ID
+		}
+		last = ev.ID
+	}
+	return first, last
 }
 
 func (s *fileSession) live() *liveSession {
@@ -1446,6 +1520,17 @@ func (s *FileService) Compact(sessionID, appName, userID string, summarizer Summ
 		return fmt.Errorf("rewriting events after compaction: %w", err)
 	}
 
+	first, last := eventIDRange(toCompact)
+	sess.recordCompaction(atif.CompactionInfo{
+		Trigger:      "manual",
+		Boundary:     "replace",
+		EventIDStart: first,
+		EventIDEnd:   last,
+		Summary:      summary,
+		TokensBefore: new(int64(totalTokens)),
+		TokensAfter:  new(int64(estimateEventTokens(newEvents))),
+	})
+
 	return nil
 }
 
@@ -1473,6 +1558,8 @@ func (s *FileService) ClearEvents(sessionID, appName, userID string) error {
 		return fmt.Errorf("loading session for clear: %w", err)
 	}
 
+	first, last := eventIDRange(sess.events)
+	tokensBefore := estimateEventTokens(sess.events)
 	sess.events = nil
 
 	sessionDir := filepath.Join(s.baseDir, sessionID)
@@ -1480,15 +1567,17 @@ func (s *FileService) ClearEvents(sessionID, appName, userID string) error {
 		return fmt.Errorf("rewriting events after clear: %w", err)
 	}
 
-	sess.atifWriter = atif.NewWriter(
-		filepath.Join(sessionDir, "trajectory.atif.json"),
-		atif.SessionMeta{
-			SessionID: sessionID,
-			AgentName: sess.meta.AppName,
-			Model:     sess.meta.Model,
-			WorkDir:   sess.meta.WorkDir,
-		},
-	)
+	sess.resetATIFWriters(sessionDir)
+	// The v2 events document keeps what came before the clear and records
+	// the clear itself: the context was dropped with nothing put in its place.
+	sess.recordCompaction(atif.CompactionInfo{
+		Trigger:      "manual",
+		Boundary:     "truncate",
+		EventIDStart: first,
+		EventIDEnd:   last,
+		TokensBefore: new(int64(tokensBefore)),
+		TokensAfter:  new(int64(0)),
+	})
 
 	return nil
 }

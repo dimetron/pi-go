@@ -71,8 +71,8 @@ Reads ~/.pi-go/sessions/*/events.jsonl. No LLM call, no network.`,
 	}
 
 	cmd.Flags().IntVar(&hours, "hours", 24, "Lookback window in hours")
-	cmd.Flags().IntVar(&highToolCalls, "high-tool-calls", 20, "Tool calls above which a session is flagged")
-	cmd.Flags().IntVar(&highTurns, "high-turns", 5, "Turns above which a session is flagged")
+	cmd.Flags().IntVar(&highToolCalls, "high-tool-calls", tools.DefaultHighToolCalls, "Tool calls above which a session is flagged")
+	cmd.Flags().IntVar(&highTurns, "high-turns", tools.DefaultHighTurns, "Turns above which a session is flagged")
 	cmd.Flags().BoolVar(&all, "all", false, "Include sessions with no anomalies")
 	cmd.Flags().StringVar(&sessionDir, "session-dir", "", "Session directory (default: ~/.pi-go/sessions)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Emit the summary counters as JSON")

@@ -112,6 +112,13 @@ func (s *FileService) SwitchBranch(sessionID, appName, userID, branchName string
 
 	// Update in-memory session.
 	sess.events = events
+	// The next step continues from the target branch's last event, not from
+	// what was just written. The ATIF events document records that jump, so
+	// consolidation puts the line being left on a sibling trajectory.
+	if sess.atifEvents != nil {
+		_, last := eventIDRange(events)
+		sess.atifEvents.SetBranch(last, "fork")
+	}
 
 	// Also write to main events.jsonl so ADK sees the right events.
 	if err := rewriteEvents(sessionDir, events); err != nil {

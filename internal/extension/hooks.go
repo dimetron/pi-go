@@ -424,14 +424,17 @@ func setLLMResponseAttributes(span trace.Span, resp *model.LLMResponse) {
 		if u.CandidatesTokenCount > 0 {
 			attrs = append(attrs, semconv.GenAIUsageOutputTokens(int(u.CandidatesTokenCount)))
 		}
-		// The remaining counts have no semconv equivalent yet, but they are
-		// what the bill actually turns on: a cache read costs a fraction of a
-		// fresh input token, and reasoning tokens are billed as output.
+		// The remaining counts are what the bill actually turns on: a cache
+		// read costs a fraction of a fresh input token, and reasoning tokens
+		// are billed as output. The first two use the names the GenAI
+		// semantic conventions give them; those are newer than the semconv
+		// package imported here, so they are spelled out. The conventions
+		// define no total, so that one stays pi-go's own.
 		if u.CachedContentTokenCount > 0 {
-			attrs = append(attrs, otel.AttributeInt("gen_ai.usage.cached_input_tokens", int(u.CachedContentTokenCount)))
+			attrs = append(attrs, otel.AttributeInt("gen_ai.usage.cache_read.input_tokens", int(u.CachedContentTokenCount)))
 		}
 		if u.ThoughtsTokenCount > 0 {
-			attrs = append(attrs, otel.AttributeInt("gen_ai.usage.reasoning_tokens", int(u.ThoughtsTokenCount)))
+			attrs = append(attrs, otel.AttributeInt("gen_ai.usage.reasoning.output_tokens", int(u.ThoughtsTokenCount)))
 		}
 		if u.TotalTokenCount > 0 {
 			attrs = append(attrs, otel.AttributeInt("gen_ai.usage.total_tokens", int(u.TotalTokenCount)))

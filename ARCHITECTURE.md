@@ -24,7 +24,7 @@ pi-go/
     │   ├── agent/            run loop, retry, eventstream, grounding
     │   ├── session/          store, compaction, autocompact, branches, hostenv
     │   ├── subagent/         orchestrator, worktree mgmt, spawners (ACP/Codex), pool
-    │   └── atif/             Agent-Trace Interchange Format — convert/link/write
+    │   └── atif/             Agent Trajectory Interchange Format — v2.0 events/consolidate, v1.6 writer
     │
     ├── 🧠 model pipeline
     │   ├── provider/         9 backends (anthropic, openai, gemini, mistral,

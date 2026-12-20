@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/dimetron/pi-go/internal/atif"
+
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 )
@@ -81,6 +83,8 @@ func (s *FileService) AutoCompact(
 		Action:       action,
 		TokensBefore: estimateEventTokens(sess.events),
 	}
+	// What the ATIF events document will say happened to the context.
+	record := atif.CompactionInfo{Trigger: "limit"}
 
 	switch action {
 	case CompactionShed:
@@ -94,6 +98,8 @@ func (s *FileService) AutoCompact(
 		}
 		sess.events = events
 		outcome.ResultsShed = shed.ResultsShed
+		// Superseded tool results were emptied in place; nothing was summarized.
+		record.Trigger = "pruning"
 
 	case CompactionSummarize:
 		if summarizer == nil {
@@ -125,6 +131,9 @@ func (s *FileService) AutoCompact(
 		rebuilt = append(rebuilt, tail...)
 		outcome.EventsDropped = len(sess.events) - len(rebuilt)
 		sess.events = rebuilt
+		record.Boundary = "replace"
+		record.Summary = summary
+		record.EventIDStart, record.EventIDEnd = eventIDRange(toCompact)
 
 	case CompactionNone:
 		return outcome, nil
@@ -136,6 +145,9 @@ func (s *FileService) AutoCompact(
 	if err := rewriteEvents(sessionDir, sess.events); err != nil {
 		return AutoCompactOutcome{}, fmt.Errorf("rewriting events after auto-compaction: %w", err)
 	}
+	record.TokensBefore = new(int64(outcome.TokensBefore))
+	record.TokensAfter = new(int64(outcome.TokensAfter))
+	sess.recordCompaction(record)
 	return outcome, nil
 }
 

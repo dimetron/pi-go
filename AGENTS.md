@@ -122,8 +122,11 @@ about. Findings go in `TODO.md` under `## PPROF` and in `MEM_PPROF.md`.
 ## Sessions and local notes
 
 - Sessions are in `$HOME/.pi-go/sessions/<session-id>/`, not the repo:
-  `meta.json`, `events.jsonl` (the turn stream), `trajectory.atif.json` (tool
-  calls), `branches.json`. Runtime logs are in `$HOME/.pi-go/log/`; the
+  `meta.json`, `events.jsonl` (the turn stream), `trajectory.atif-e.jsonl`
+  (ATIF v2.0 events, append-only), `trajectory.atif.json` (ATIF v1.6),
+  `branches.json`. `pi sessions export <id>` consolidates the v2 events into
+  `trajectory.atif.jsonl`; `pi sessions archive --older-than 90d` moves old
+  sessions out of the way. Runtime logs are in `$HOME/.pi-go/log/`; the
   `session-stats` tool scans sessions for anomalies.
 - `TODO.md` and `MEM_PPROF.md` are gitignored local notes — a teammate cannot
   see them. `TODO.md` numbering restarts per section; duplicate numbers are

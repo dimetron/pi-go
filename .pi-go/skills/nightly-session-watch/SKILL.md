@@ -34,8 +34,8 @@ pi session-stats --all           # include sessions with no anomalies
 pi session-stats --json          # counters only, for a cron wrapper
 ```
 
-Other flags: `--high-tool-calls` and `--high-turns` move the anomaly
-thresholds, `--session-dir` points at a different session root.
+Other flags: `--high-tool-calls` (default 100) and `--high-turns` (default 50)
+move the anomaly thresholds, `--session-dir` points at a different session root.
 
 ## Steps
 

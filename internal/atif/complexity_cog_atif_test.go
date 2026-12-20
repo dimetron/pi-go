@@ -47,9 +47,9 @@ func TestConvertEventGoldenShape(t *testing.T) {
 			want:  `[{"step_id":7,"timestamp":"2026-04-05T10:30:00Z","source":"agent","message":"hi"}]`,
 		},
 		{
-			name:  "a thought-only event yields no step",
+			name:  "a thought-only event yields a step that carries the reasoning",
 			event: cogEvent("model", false, "", "model", &genai.Part{Text: "think", Thought: true}),
-			want:  `null`,
+			want:  `[{"step_id":7,"timestamp":"2026-04-05T10:30:00Z","source":"agent","message":"","reasoning_content":"think"}]`,
 		},
 		{
 			name:  "an entirely empty part yields no step",
@@ -95,7 +95,7 @@ func TestConvertEventGoldenShape(t *testing.T) {
 				&genai.Part{Text: "skip", Thought: true},
 				&genai.Part{FunctionCall: &genai.FunctionCall{ID: "c9", Name: "bash", Args: map[string]any{"cmd": "ls"}}},
 				&genai.Part{FunctionResponse: &genai.FunctionResponse{ID: "c9", Response: map[string]any{"out": "f"}}}),
-			want: `[{"step_id":7,"timestamp":"2026-04-05T10:30:00Z","source":"agent","message":"doing it","tool_calls":[{"tool_call_id":"c9","function_name":"bash","arguments":{"cmd":"ls"}}],"observation":{"results":[{"source_call_id":"c9","content":{"out":"f"}}]}}]`,
+			want: `[{"step_id":7,"timestamp":"2026-04-05T10:30:00Z","source":"agent","message":"doing it","reasoning_content":"skip","tool_calls":[{"tool_call_id":"c9","function_name":"bash","arguments":{"cmd":"ls"}}],"observation":{"results":[{"source_call_id":"c9","content":{"out":"f"}}]}}]`,
 		},
 		{
 			name:  "an unknown author with a model content role is an agent",
