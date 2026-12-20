@@ -156,3 +156,27 @@ func (m *noUsageMockLLM) GenerateContent(_ context.Context, _ *model.LLMRequest,
 		}, nil)
 	}
 }
+
+// capMockLLM reports a non-zero Capabilities so the wrapper test can tell
+// "forwarded the inner model's answer" from "returned the zero value".
+type capMockLLM struct{ mockLLM }
+
+func (m *capMockLLM) Capabilities() model.Capabilities {
+	return model.Capabilities{AcceptsOutputSchemaAndTools: true}
+}
+
+// TestWrapModelForwardsCapabilities pins that the guardrail wrapper does not
+// change its inner model's answer. ADK asks this to decide whether an agent's
+// output schema goes natively or through the synthetic set_model_response
+// tool; the wrapper only meters token usage and must not change that decision.
+func TestWrapModelForwardsCapabilities(t *testing.T) {
+	inner := &capMockLLM{mockLLM: mockLLM{name: "cap-model"}}
+	wrapped := WrapModel(inner, NewWithPath(0, ""))
+
+	if got, want := wrapped.Capabilities(), inner.Capabilities(); got != want {
+		t.Errorf("wrapped Capabilities() = %+v, want the inner model's %+v", got, want)
+	}
+	if !wrapped.Capabilities().AcceptsOutputSchemaAndTools {
+		t.Error("wrapped Capabilities() lost the inner model's capability")
+	}
+}
