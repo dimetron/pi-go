@@ -24,6 +24,41 @@ lives* and *what it can authenticate to* inside the sandbox.
 The same wiring serves the TUI, one-shot `-p`, ACP and A2A, which is why an MCP
 config that works locally also works in the pod.
 
+## Servers from the AgentTemplate
+
+A kagent `AgentTemplate` lists MCP servers under `spec.tools`. Those never reach
+a config file: the controller compiles them into the agent configuration, as
+`agent.http_tools`, one entry per server. `pi a2a` adds them to the servers
+above (`kagentMCPToolsetsFromEnv`, `internal/acp/server/kagent_mcp.go`).
+
+How the compiled configuration arrives depends on the controller:
+
+| kagent | Delivery | What pi-go does |
+|---|---|---|
+| before v1.1 | the variable `KAGENT_CONFIG_JSON` | reads it |
+| v1.1 and later | the variable `KAGENT_BOOTSTRAP_JSON`, a descriptor with the controller URL, a revision and a digest | fetches the bundle from the controller's `BootstrapService` at startup, checks it against the descriptor, saves it at `/data/kagent/bootstrap/bundle.pb` and sets `KAGENT_CONFIG_JSON` and `KAGENT_AGENT_CARD_JSON` from it (`internal/kagent/bootstrap.go`) |
+
+The fetch happens once, while Substrate builds the golden snapshot. The saved
+bundle is part of the snapshot, so a Session starts without calling the
+controller. A Session upgraded to a newer revision of its Agent has a saved
+bundle of the old revision; it is replaced by the one the descriptor names.
+
+`pi a2a` does not start when it has a descriptor it cannot honor. The other
+choice, serving without the configuration, is what a pi-go without this step
+did under v1.1: the Agent was Ready and answered, with pi-go's built-in prompt,
+the default model and no MCP tool, and nothing in the log said why.
+
+Each entry can carry `tools`, the names the Agent may call. pi-go gives the
+model only those; an entry without `tools` gives every tool of the server. A
+header value of the form `__KAGENT_ENV[NAME]__` is replaced by the value of the
+variable `NAME`, which is itself a placeholder: Substrate's egress gateway puts
+the real credential on the wire.
+
+Verified on kagent v1.1.0: an Agent with four servers (two through agentgateway
+with no `tools`, one with five of the server's ten tools, and GitHub) listed
+all four servers' tools, exactly the five allowed ones from the third, and
+called them.
+
 ## Config shape
 
 Two accepted locations, both loaded on every session init:

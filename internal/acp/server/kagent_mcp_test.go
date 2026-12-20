@@ -1,6 +1,7 @@
 package server
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -230,5 +231,97 @@ func TestKagentServerName_AllSegmentsSkipped(t *testing.T) {
 	}
 	if got := kagentServerName("mcp/"); got != "mcp" {
 		t.Errorf("kagentServerName(mcp/) = %q, want mcp", got)
+	}
+}
+
+// kagentV11ConfigFixture is the http_tools part of the configuration a kagent
+// v1.1.0 controller compiled for a pi-go Agent with four RemoteMCPServers,
+// reduced to the fields this package reads. Since v1.1 every entry carries the
+// server's name, and the header value is already expanded by the bootstrap
+// step (see internal/kagent/bootstrap.go).
+const kagentV11ConfigFixture = `{
+  "agent": {
+    "instruction": "You are pi-go.",
+    "http_tools": [
+      {"name": "kagent-tools", "params": {"url": "http://agentgateway-proxy.agentgateway-system:8080/mcp/kagent-tools", "headers": {"Authorization": "kagent-credential-injected"}}, "tools": ["k8s_get_resources", "k8s_describe_resource"]},
+      {"name": "agent-memory", "params": {"url": "http://agentgateway-proxy.agentgateway-system:8080/mcp/agent-memory", "headers": {"Authorization": "kagent-credential-injected"}}, "tools": ["note_search", "note_read", "note_write", "note_edit", "note_list"]},
+      {"name": "github", "params": {"url": "http://agentgateway-proxy.agentgateway-system:8080/mcp/github"}},
+      {"name": "blank-filter", "params": {"url": "http://x.example/mcp/blank"}, "tools": [" ", ""]}
+    ]
+  }
+}`
+
+func kagentV11Env(k string) string {
+	if k == kagentConfigEnv {
+		return kagentV11ConfigFixture
+	}
+	return ""
+}
+
+// Every server of the Agent's tool list must reach the harness under the name
+// the Agent gave it: with the URL-derived name, four servers behind one gateway
+// would be told apart only by their last path segment.
+func TestKagentMCPServersFromEnv_UsesTheCompiledNameAndAllowlist(t *testing.T) {
+	servers := kagentMCPServersFromEnv(kagentV11Env)
+	if len(servers) != 4 {
+		t.Fatalf("servers = %d, want 4", len(servers))
+	}
+	want := map[string][]string{
+		"kagent-tools": {"k8s_get_resources", "k8s_describe_resource"},
+		"agent-memory": {"note_search", "note_read", "note_write", "note_edit", "note_list"},
+		"github":       nil,
+		"blank-filter": nil, // only blank names: no filter, not "allow nothing"
+	}
+	for _, s := range servers {
+		allowed, ok := want[s.Config.Name]
+		if !ok {
+			t.Errorf("unexpected server %q", s.Config.Name)
+			continue
+		}
+		if strings.Join(s.Tools, ",") != strings.Join(allowed, ",") {
+			t.Errorf("%s: tools = %v, want %v", s.Config.Name, s.Tools, allowed)
+		}
+		delete(want, s.Config.Name)
+	}
+	for name := range want {
+		t.Errorf("server %q is missing", name)
+	}
+	if h := servers[1].Config.Headers["Authorization"]; h != "kagent-credential-injected" {
+		t.Errorf("agent-memory Authorization = %q", h)
+	}
+}
+
+// An older controller sends no name; the URL-derived one must still be used.
+func TestKagentMCPServersFromEnv_FallsBackToTheURLName(t *testing.T) {
+	servers := kagentMCPServersFromEnv(func(k string) string {
+		if k == kagentConfigEnv {
+			return kagentConfigFixture
+		}
+		return ""
+	})
+	if len(servers) != 3 {
+		t.Fatalf("servers = %d, want 3", len(servers))
+	}
+	if got := servers[0].Config.Name; got != "pull_requests" {
+		t.Errorf("name = %q, want the URL-derived one", got)
+	}
+	if got := servers[2].Tools; len(got) != 1 || got[0] != "shell" {
+		t.Errorf("tools = %v, want [shell]", got)
+	}
+}
+
+func TestKagentMCPToolsetsFromEnv_OneToolsetPerV11Server(t *testing.T) {
+	ts := kagentMCPToolsetsFromEnv(kagentV11Env)
+	if len(ts) != 4 {
+		t.Fatalf("toolsets = %d, want 4", len(ts))
+	}
+	names := map[string]bool{}
+	for _, s := range ts {
+		names[s.Name()] = true
+	}
+	for _, want := range []string{"kagent-tools", "agent-memory", "github", "blank-filter"} {
+		if !names[want] {
+			t.Errorf("missing toolset %q, got %v", want, names)
+		}
 	}
 }

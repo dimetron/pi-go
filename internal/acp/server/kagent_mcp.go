@@ -26,6 +26,10 @@ import (
 // so the tools arrive as `agent.http_tools`, one entry per MCP server, and the
 // credential is a placeholder that Substrate's egress gateway substitutes on the
 // wire. The real secret never enters the sandbox.
+//
+// kagent v1.1 no longer sets this variable: the workload gets a bootstrap
+// descriptor instead, and `pi a2a` sets the variable from the bundle it names
+// before anything here runs (kagent.MaterializeBootstrap).
 const kagentConfigEnv = "KAGENT_CONFIG_JSON"
 
 // kagentHTTPTool is one MCP server from the compiled agent config.
@@ -38,6 +42,58 @@ type kagentHTTPTool struct {
 	// tool the server exposes, which is what config-driven MCP servers mean
 	// when they carry no filter.
 	Tools []string `json:"tools"`
+	// Name is the RemoteMCPServer's name. kagent v1.1 emits it; older
+	// controllers do not, and the name is then derived from the URL.
+	Name string `json:"name"`
+}
+
+// kagentMCPServer is one compiled MCP server, ready to become a toolset.
+type kagentMCPServer struct {
+	Config extension.MCPServerConfig
+	// Tools is the allowlist from the Agent's tool list; empty allows all.
+	Tools []string
+}
+
+// kagentMCPServersFromEnv reads the MCP servers of the compiled configuration.
+// It dials nothing, so it is what tests and the startup log use.
+func kagentMCPServersFromEnv(getenv func(string) string) []kagentMCPServer {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	raw := strings.TrimSpace(getenv(kagentConfigEnv))
+	if raw == "" {
+		return nil
+	}
+	var cfg kagentCompiledConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		// A malformed blob is the controller's problem, not a reason to refuse
+		// to serve: the agent still has its built-in tools and the turn still
+		// runs, it just runs without MCP.
+		return nil
+	}
+	servers := make([]kagentMCPServer, 0, len(cfg.Agent.HTTPTools))
+	for _, t := range cfg.Agent.HTTPTools {
+		url := strings.TrimSpace(t.Params.URL)
+		if url == "" {
+			continue
+		}
+		name := strings.TrimSpace(t.Name)
+		if name == "" {
+			// The URL is the only stable identity an older controller gives.
+			name = kagentServerName(url)
+		}
+		var allowed []string
+		for _, n := range t.Tools {
+			if n = strings.TrimSpace(n); n != "" {
+				allowed = append(allowed, n)
+			}
+		}
+		servers = append(servers, kagentMCPServer{
+			Config: extension.MCPServerConfig{Name: name, URL: url, Headers: t.Params.Headers},
+			Tools:  allowed,
+		})
+	}
+	return servers
 }
 
 // kagentCompiledConfig is the subset of KAGENT_CONFIG_JSON this package reads.
@@ -64,39 +120,22 @@ type kagentCompiledConfig struct {
 // AgentTemplate declares are resolved by the controller and never reach the
 // process any other way.
 func kagentMCPToolsetsFromEnv(getenv func(string) string) []adktool.Toolset {
-	if getenv == nil {
-		getenv = os.Getenv
-	}
-	raw := strings.TrimSpace(getenv(kagentConfigEnv))
-	if raw == "" {
-		return nil
-	}
-	var cfg kagentCompiledConfig
-	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		// A malformed blob is the controller's problem, not a reason to refuse
-		// to serve: the agent still has its built-in tools and the turn still
-		// runs, it just runs without MCP.
-		return nil
-	}
-	servers := make([]extension.MCPServerConfig, 0, len(cfg.Agent.HTTPTools))
-	for _, t := range cfg.Agent.HTTPTools {
-		url := strings.TrimSpace(t.Params.URL)
-		if url == "" {
-			continue
+	var toolsets []adktool.Toolset
+	for _, srv := range kagentMCPServersFromEnv(getenv) {
+		// One server at a time: BuildMCPToolsets reports and skips a server it
+		// cannot build, and the allowlist must stay with the server it names.
+		built, _ := extension.BuildMCPToolsets([]extension.MCPServerConfig{srv.Config})
+		for _, ts := range built {
+			if len(srv.Tools) > 0 {
+				// The Agent lists the tools it may call. Handing the model the
+				// server's whole surface instead would give it tools its
+				// author left out on purpose, a delete for example.
+				ts = adktool.FilterToolset(ts, adktool.StringPredicate(srv.Tools))
+			}
+			toolsets = append(toolsets, ts)
 		}
-		servers = append(servers, extension.MCPServerConfig{
-			// The URL is the only stable identity a compiled tool carries; the
-			// compiler does not emit a server name.
-			Name:    kagentServerName(url),
-			URL:     url,
-			Headers: t.Params.Headers,
-		})
 	}
-	if len(servers) == 0 {
-		return nil
-	}
-	ts, _ := extension.BuildMCPToolsets(servers)
-	return ts
+	return toolsets
 }
 
 // kagentServerName derives a stable, readable server name from an MCP URL, so

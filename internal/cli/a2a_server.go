@@ -65,6 +65,23 @@ func runA2AServer(cmd *cobra.Command, _ []string) error {
 		logger = slog.New(&logHandler{f: f})
 	}
 
+	// kagent v1.1 delivers the compiled agent configuration as a bundle the
+	// runtime fetches, not as an environment variable. Load it before anything
+	// reads the configuration: the model, the template's prompt and its MCP
+	// servers all come from it. Failing here fails the golden build, which the
+	// controller reports and retries; serving without it would look healthy
+	// and run the wrong prompt with no tools.
+	boot, err := kagent.MaterializeBootstrap(ctx, os.Getenv, os.Setenv, kagent.BootstrapDir)
+	if err != nil {
+		if f != nil {
+			_, _ = io.WriteString(f, fmt.Sprintf("%v\n", err))
+		}
+		return fmt.Errorf("a2a server: %w", err)
+	}
+	if logger != nil && boot.Source != "" {
+		logger.Log(ctx, slog.LevelInfo, "a2a kagent configuration: "+boot.Source, "revision", boot.Revision)
+	}
+
 	model, baseURL := resolveA2AModel(flagModel, flagURL, os.Getenv, logger)
 	system := flagSystem
 	if system == "" {
