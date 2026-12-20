@@ -918,8 +918,10 @@ func Run(ctx context.Context, cfg Config) error {
 	prepareTerminal()
 
 	opts := append(terminalProgramOptions(os.Stdout, os.Environ()), tea.WithContext(ctx))
+	opts, releaseInput := withTTYInput(opts)
 	p := tea.NewProgram(&m, opts...)
 	_, err := p.Run()
+	releaseInput()
 	drainTerminalResponses()
 	if m.initErr != nil {
 		// Log the fatal init error so crash loops are diagnosable.
