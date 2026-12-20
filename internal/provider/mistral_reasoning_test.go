@@ -435,3 +435,51 @@ func TestMistralStreamingThinking(t *testing.T) {
 		t.Errorf("final content = %+v, want the answer text intact", last.Content.Parts)
 	}
 }
+
+// TestMistralReasoningShapeGate pins what the shared Chat Completions decoder
+// is allowed to rewrite. The decoder runs for every OpenAI-compatible route,
+// so it must fire on reasoning carried in a chunk array and on nothing else —
+// in particular not on a text-only array, which a model can legitimately emit
+// as literal JSON.
+func TestMistralReasoningShapeGate(t *testing.T) {
+	tests := []struct {
+		name       string
+		content    string
+		wantThink  string
+		wantAnswer string
+	}{
+		{
+			name:       "thinking and answer chunks",
+			content:    mistralThinkChunk,
+			wantThink:  "step one step two",
+			wantAnswer: "the answer",
+		},
+		{
+			name:       "thinking only",
+			content:    `[{"type":"thinking","thinking":[{"type":"text","text":"hmm"}]}]`,
+			wantThink:  "hmm",
+			wantAnswer: "",
+		},
+		// The cases the shared path must leave untouched.
+		{name: "plain answer", content: "hello", wantAnswer: "hello"},
+		{name: "empty", content: "", wantAnswer: ""},
+		{name: "bracketed prose", content: "[see note 1]", wantAnswer: "[see note 1]"},
+		{
+			name:       "text-only array is literal JSON the model chose to write",
+			content:    `[{"type":"text","text":"quoted"}]`,
+			wantAnswer: `[{"type":"text","text":"quoted"}]`,
+		},
+		{name: "array of strings", content: `["a","b"]`, wantAnswer: `["a","b"]`},
+		{name: "unknown chunk type", content: `[{"type":"image","url":"x"}]`, wantAnswer: `[{"type":"image","url":"x"}]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := mistralReasoningThinking(tt.content); got != tt.wantThink {
+				t.Errorf("mistralReasoningThinking(%q) = %q, want %q", tt.content, got, tt.wantThink)
+			}
+			if got := mistralReasoningAnswer(tt.content); got != tt.wantAnswer {
+				t.Errorf("mistralReasoningAnswer(%q) = %q, want %q", tt.content, got, tt.wantAnswer)
+			}
+		})
+	}
+}

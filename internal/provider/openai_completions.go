@@ -416,13 +416,17 @@ type oaiExtractHooks struct {
 	answerText func(content string) string
 }
 
-// answer applies the answerText hook, or passes the content through when the
-// provider did not install one.
+// answer applies the answerText hook, or falls back to the shape-gated Mistral
+// decoder. Mistral reasoning models send content as a typed chunk array, and
+// openai-go leaves that array's raw text in its string field; without the
+// fallback the transcript would show raw JSON. The fallback fires only on an
+// array that carries reasoning (see mistralReasoningChunks), so it is safe on
+// every OpenAI-compatible route whatever the model is called.
 func (h oaiExtractHooks) answer(content string) string {
-	if h.answerText == nil {
-		return content
+	if h.answerText != nil {
+		return h.answerText(content)
 	}
-	return h.answerText(content)
+	return mistralReasoningAnswer(content)
 }
 
 // oaiRunStreamingHooks is oaiRunStreaming with the full set of provider hooks
@@ -447,23 +451,33 @@ func oaiRunStreamingHooks(ctx context.Context, client *openai.Client, params ope
 			state.completionTokens = chunk.Usage.CompletionTokens
 			state.cachedTokens = chunk.Usage.PromptTokensDetails.CachedTokens
 		}
-		if hooks.deltaThinking != nil && len(chunk.Choices) > 0 {
-			if think := hooks.deltaThinking(chunk.RawJSON()); think != "" {
-				state.thinking += think
-				if !yield(&model.LLMResponse{
-					Partial:      true,
-					TurnComplete: false,
-					Content:      &genai.Content{Role: "thinking", Parts: []*genai.Part{{Text: think}}},
-				}, nil) {
-					return
-				}
-			}
-		}
 		if len(chunk.Choices) == 0 {
 			continue
 		}
 		choice := chunk.Choices[0]
 		delta := choice.Delta
+		// Reasoning arrives either through the provider's hook (OpenRouter's
+		// delta.reasoning) or, for a Mistral-shaped content array, inside the
+		// content string the SDK decoded. The shape fallback is additive and
+		// fires only on an array carrying reasoning, so it costs a prefix check
+		// on the ordinary string path.
+		think := ""
+		if hooks.deltaThinking != nil {
+			think = hooks.deltaThinking(chunk.RawJSON())
+		}
+		if think == "" {
+			think = mistralReasoningThinking(delta.Content)
+		}
+		if think != "" {
+			state.thinking += think
+			if !yield(&model.LLMResponse{
+				Partial:      true,
+				TurnComplete: false,
+				Content:      &genai.Content{Role: "thinking", Parts: []*genai.Part{{Text: think}}},
+			}, nil) {
+				return
+			}
+		}
 		if text := hooks.answer(delta.Content); text != "" {
 			state.text += text
 			if !yield(&model.LLMResponse{
@@ -522,10 +536,18 @@ func oaiRunNonStreamingHooks(ctx context.Context, client *openai.Client, params 
 	choice := completion.Choices[0]
 	msg := choice.Message
 	parts := make([]*genai.Part, 0, 2+len(msg.ToolCalls))
+	thinking := ""
 	if hooks.messageThinking != nil {
-		if thinking := hooks.messageThinking(completion.RawJSON()); thinking != "" {
-			parts = append(parts, &genai.Part{Text: thinking})
-		}
+		thinking = hooks.messageThinking(completion.RawJSON())
+	}
+	if thinking == "" {
+		// Shape-gated fallback: a Mistral content array decodes here even when
+		// the route was never named "mistral" (a gateway route is free to call
+		// the model anything).
+		thinking = mistralReasoningThinking(msg.Content)
+	}
+	if thinking != "" {
+		parts = append(parts, &genai.Part{Text: thinking})
 	}
 	if text := hooks.answer(msg.Content); text != "" {
 		parts = append(parts, &genai.Part{Text: text})
