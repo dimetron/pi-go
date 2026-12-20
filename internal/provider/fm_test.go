@@ -124,6 +124,8 @@ type recordingLLM struct {
 
 func (r *recordingLLM) Name() string { return "recording" }
 
+func (r *recordingLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (r *recordingLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		if r.gotStream != nil {

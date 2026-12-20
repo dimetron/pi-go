@@ -1,6 +1,6 @@
 {
   "provider": "openrouter",
-  "fetched_at": "2026-12-12T00:00:00Z",
+  "fetched_at": "2026-12-20T00:00:00Z",
   "models": [
     {
       "id": "amazon/ergo-1.0",
@@ -125,6 +125,10 @@
     {
       "id": "deepseek/deepseek-v4.1-flash-1017",
       "release_date": "2026-10-17"
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash-1214",
+      "release_date": "2026-09-10"
     },
     {
       "id": "fireworks/ember-1",
@@ -271,6 +275,12 @@
       "release_date": "2026-11-18"
     },
     {
+      "id": "google/gemini-helium"
+    },
+    {
+      "id": "google/gemini-helium:batch"
+    },
+    {
       "id": "google/gemini-nano-banana-2.1",
       "release_date": "2026-10-06"
     },
@@ -315,6 +325,9 @@
       "release_date": "2026-03-25"
     },
     {
+      "id": "google/lyria-4"
+    },
+    {
       "id": "meta-llama/llama-3.1-70b-instruct",
       "release_date": "2024-07-23"
     },
@@ -331,8 +344,8 @@
       "release_date": "2026-11-09"
     },
     {
-      "id": "meta/muse-ember-1.1:free",
-      "release_date": "2026-12-08"
+      "id": "meta/muse-ember-1.1",
+      "release_date": "2026-11-09"
     },
     {
       "id": "meta/muse-spark-1.3",
@@ -387,6 +400,12 @@
       "release_date": "2025-12-02"
     },
     {
+      "id": "mistralai/mistral-5-flash"
+    },
+    {
+      "id": "mistralai/mistral-5-nano"
+    },
+    {
       "id": "mistralai/mistral-large-2512",
       "release_date": "2025-12-02"
     },
@@ -425,6 +444,14 @@
     {
       "id": "moonshotai/kimi-k2.5",
       "release_date": "2026-01-27"
+    },
+    {
+      "id": "moonshotai/kimi-k2.6",
+      "release_date": "2026-04-20"
+    },
+    {
+      "id": "moonshotai/kimi-k2.7-code",
+      "release_date": "2026-06-12"
     },
     {
       "id": "moonshotai/kimi-k3",
@@ -714,10 +741,12 @@
       "release_date": "2026-11-17"
     },
     {
-      "id": "openai/gpt-6.3-astra"
+      "id": "openai/gpt-6.3-astra",
+      "release_date": "2026-12-11"
     },
     {
-      "id": "openai/gpt-6.3-astra:batch"
+      "id": "openai/gpt-6.3-astra:batch",
+      "release_date": "2026-12-11"
     },
     {
       "id": "openai/gpt-audio",
@@ -846,40 +875,16 @@
       "release_date": "2026-09-21"
     },
     {
-      "id": "z-ai/glm-4.5",
-      "release_date": "2025-07-28"
-    },
-    {
       "id": "z-ai/glm-4.5-air",
       "release_date": "2025-07-28"
-    },
-    {
-      "id": "z-ai/glm-4.5v",
-      "release_date": "2025-08-11"
-    },
-    {
-      "id": "z-ai/glm-4.6",
-      "release_date": "2025-09-30"
     },
     {
       "id": "z-ai/glm-4.6v",
       "release_date": "2025-12-08"
     },
     {
-      "id": "z-ai/glm-4.7",
-      "release_date": "2025-12-22"
-    },
-    {
       "id": "z-ai/glm-5",
       "release_date": "2026-02-12"
-    },
-    {
-      "id": "z-ai/glm-5-turbo",
-      "release_date": "2026-03-15"
-    },
-    {
-      "id": "z-ai/glm-5.1",
-      "release_date": "2026-04-07"
     },
     {
       "id": "z-ai/glm-5.2",
@@ -942,8 +947,7 @@
       "release_date": "2026-04-27"
     },
     {
-      "id": "~google/gemini-hydrogen-latest",
-      "release_date": "2026-11-30"
+      "id": "~google/gemini-helium-latest"
     },
     {
       "id": "~google/gemini-neon-latest",

@@ -25,6 +25,8 @@ type captureLLM struct {
 
 func (m *captureLLM) Name() string { return m.name }
 
+func (m *captureLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (m *captureLLM) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	m.mu.Lock()
 	m.reqs = append(m.reqs, req.Contents...)

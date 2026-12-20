@@ -28,6 +28,8 @@ type fakeSummarizerLLM struct {
 
 func (f *fakeSummarizerLLM) Name() string { return "fake-summarizer" }
 
+func (f *fakeSummarizerLLM) Capabilities() llmmodel.Capabilities { return llmmodel.Capabilities{} }
+
 func (f *fakeSummarizerLLM) GenerateContent(_ context.Context, req *llmmodel.LLMRequest, _ bool) iter.Seq2[*llmmodel.LLMResponse, error] {
 	f.mu.Lock()
 	f.calls++

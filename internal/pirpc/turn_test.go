@@ -36,6 +36,8 @@ type scriptedLLM struct {
 
 func (m *scriptedLLM) Name() string { return "scripted-model" }
 
+func (m *scriptedLLM) Capabilities() adkmodel.Capabilities { return adkmodel.Capabilities{} }
+
 func (m *scriptedLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
 	m.mu.Lock()
 	call := m.calls
@@ -384,6 +386,8 @@ func TestPromptCommandAcksThenStreamsTurn(t *testing.T) {
 type blockingLLM struct{ entered chan struct{} }
 
 func (m *blockingLLM) Name() string { return "blocking-model" }
+
+func (m *blockingLLM) Capabilities() adkmodel.Capabilities { return adkmodel.Capabilities{} }
 
 func (m *blockingLLM) GenerateContent(ctx context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
 	return func(yield func(*adkmodel.LLMResponse, error) bool) {

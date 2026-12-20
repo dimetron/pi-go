@@ -392,6 +392,8 @@ type streamAwareLLM struct {
 
 func (m *streamAwareLLM) Name() string { return m.name }
 
+func (m *streamAwareLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (m *streamAwareLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		if !stream {

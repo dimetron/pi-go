@@ -183,6 +183,12 @@ func openaiThinkingLevel(modelName string, llmOpts *LLMOptions) string {
 
 func (m *openaiModel) Name() string { return m.modelName }
 
+// Capabilities reports the zero value: this transport never reads
+// req.Config.ResponseSchema, so a native output schema alongside tools would
+// not reach the API. See anthropicModel.Capabilities. xaiModel embeds this
+// type and inherits the answer, which is right for the same reason.
+func (m *openaiModel) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func normalizeOpenAIBaseURL(baseURL string) string {
 	baseURL = strings.TrimRight(normalizeBaseURL(strings.TrimSpace(baseURL)), "/")
 	if baseURL == "" {

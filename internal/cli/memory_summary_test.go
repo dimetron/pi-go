@@ -79,6 +79,8 @@ type summaryLLM struct {
 
 func (l *summaryLLM) Name() string { return "fake-summary-model" }
 
+func (l *summaryLLM) Capabilities() llmmodel.Capabilities { return llmmodel.Capabilities{} }
+
 func (l *summaryLLM) GenerateContent(_ context.Context, _ *llmmodel.LLMRequest, _ bool) iter.Seq2[*llmmodel.LLMResponse, error] {
 	l.mu.Lock()
 	l.calls++
@@ -355,6 +357,8 @@ type promptCapturingLLM struct {
 }
 
 func (l *promptCapturingLLM) Name() string { return "capturing" }
+
+func (l *promptCapturingLLM) Capabilities() llmmodel.Capabilities { return llmmodel.Capabilities{} }
 
 func (l *promptCapturingLLM) GenerateContent(_ context.Context, req *llmmodel.LLMRequest, _ bool) iter.Seq2[*llmmodel.LLMResponse, error] {
 	if req != nil {

@@ -26,6 +26,12 @@ func (g *guardedModel) Name() string {
 	return g.inner.Name()
 }
 
+// Capabilities forwards the wrapped model's answer: the guardrail wrapper only
+// meters token usage and never changes what the request or the model accepts.
+func (g *guardedModel) Capabilities() model.Capabilities {
+	return g.inner.Capabilities()
+}
+
 func (g *guardedModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	// Pre-check: fail fast if limit already exceeded.
 	if err := g.tracker.Check(); err != nil {

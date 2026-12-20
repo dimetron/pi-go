@@ -1,6 +1,6 @@
 {
   "provider": "mistral",
-  "fetched_at": "2026-12-12T00:00:00Z",
+  "fetched_at": "2026-12-20T00:00:00Z",
   "models": [
     {
       "id": "codestral-2508",
@@ -56,7 +56,7 @@
     {
       "id": "magistral-medium-latest",
       "owned_by": "mistralai",
-      "release_date": "2025-03-17",
+      "release_date": "2026-04-28",
       "context_window": 262144,
       "capabilities": [
         "completion_chat",
@@ -143,6 +143,46 @@
         "completion_chat",
         "function_calling",
         "fine_tuning",
+        "vision"
+      ]
+    },
+    {
+      "id": "mistral-5-0-flash",
+      "owned_by": "mistralai",
+      "context_window": 1048576,
+      "capabilities": [
+        "completion_chat",
+        "function_calling",
+        "vision"
+      ]
+    },
+    {
+      "id": "mistral-5-0-nano",
+      "owned_by": "mistralai",
+      "context_window": 1048576,
+      "capabilities": [
+        "completion_chat",
+        "function_calling",
+        "vision"
+      ]
+    },
+    {
+      "id": "mistral-5-flash",
+      "owned_by": "mistralai",
+      "context_window": 1048576,
+      "capabilities": [
+        "completion_chat",
+        "function_calling",
+        "vision"
+      ]
+    },
+    {
+      "id": "mistral-5-nano",
+      "owned_by": "mistralai",
+      "context_window": 1048576,
+      "capabilities": [
+        "completion_chat",
+        "function_calling",
         "vision"
       ]
     },

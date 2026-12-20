@@ -73,6 +73,11 @@ func NewOpenRouter(_ context.Context, modelName, apiKey, baseURL, thinkingLevel 
 
 func (m *openrouterModel) Name() string { return m.modelName }
 
+// Capabilities reports the zero value: this transport never reads
+// req.Config.ResponseSchema, so a native output schema alongside tools would
+// not reach the API. See anthropicModel.Capabilities.
+func (m *openrouterModel) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (m *openrouterModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		messages, systemInstruction := oaiContentsToMessages(req.Contents, req.Config)

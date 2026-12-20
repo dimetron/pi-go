@@ -806,6 +806,8 @@ type cogPingStep struct {
 
 func (l *cogPingLLM) Name() string { return "cog-ping" }
 
+func (l *cogPingLLM) Capabilities() llmmodel.Capabilities { return llmmodel.Capabilities{} }
+
 func (l *cogPingLLM) GenerateContent(_ context.Context, _ *llmmodel.LLMRequest, _ bool) iter.Seq2[*llmmodel.LLMResponse, error] {
 	return func(yield func(*llmmodel.LLMResponse, error) bool) {
 		for _, step := range l.steps {
@@ -1171,6 +1173,8 @@ type cogCapturingLLM struct {
 }
 
 func (l *cogCapturingLLM) Name() string { return "cog-capture" }
+
+func (l *cogCapturingLLM) Capabilities() llmmodel.Capabilities { return llmmodel.Capabilities{} }
 
 func (l *cogCapturingLLM) GenerateContent(_ context.Context, req *llmmodel.LLMRequest, streaming bool) iter.Seq2[*llmmodel.LLMResponse, error] {
 	l.req = req

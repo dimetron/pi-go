@@ -340,6 +340,8 @@ type cliChunkedLLM struct {
 
 func (m *cliChunkedLLM) Name() string { return m.name }
 
+func (m *cliChunkedLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (m *cliChunkedLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		for _, c := range m.chunks {

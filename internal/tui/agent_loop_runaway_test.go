@@ -89,6 +89,8 @@ type runawayLLM struct {
 
 func (m *runawayLLM) Name() string { return m.name }
 
+func (m *runawayLLM) Capabilities() llmmodel.Capabilities { return llmmodel.Capabilities{} }
+
 func (m *runawayLLM) GenerateContent(_ context.Context, _ *llmmodel.LLMRequest, _ bool) iter.Seq2[*llmmodel.LLMResponse, error] {
 	m.mu.Lock()
 	m.n++
@@ -175,6 +177,8 @@ func TestRunAgentLoop_AbortsRunawayOutput(t *testing.T) {
 type truncatedLLM struct{ name string }
 
 func (m *truncatedLLM) Name() string { return m.name }
+
+func (m *truncatedLLM) Capabilities() llmmodel.Capabilities { return llmmodel.Capabilities{} }
 
 func (m *truncatedLLM) GenerateContent(_ context.Context, _ *llmmodel.LLMRequest, _ bool) iter.Seq2[*llmmodel.LLMResponse, error] {
 	return func(yield func(*llmmodel.LLMResponse, error) bool) {

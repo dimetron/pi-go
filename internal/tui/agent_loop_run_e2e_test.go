@@ -29,6 +29,8 @@ type fnLLM struct {
 
 func (m *fnLLM) Name() string { return m.name }
 
+func (m *fnLLM) Capabilities() llmmodel.Capabilities { return llmmodel.Capabilities{} }
+
 func (m *fnLLM) GenerateContent(_ context.Context, _ *llmmodel.LLMRequest, _ bool) iter.Seq2[*llmmodel.LLMResponse, error] {
 	m.mu.Lock()
 	call := m.n

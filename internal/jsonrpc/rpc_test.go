@@ -24,6 +24,8 @@ type mockLLM struct {
 
 func (m *mockLLM) Name() string { return "mock-model" }
 
+func (m *mockLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (m *mockLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		resp := &model.LLMResponse{
@@ -39,6 +41,8 @@ type errLLM struct {
 }
 
 func (m *errLLM) Name() string { return "err-model" }
+
+func (m *errLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m *errLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {

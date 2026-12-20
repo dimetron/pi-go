@@ -32,6 +32,8 @@ type cogScriptedLLM struct {
 
 func (m *cogScriptedLLM) Name() string { return "cog-scripted" }
 
+func (m *cogScriptedLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (m *cogScriptedLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		i := min(m.n, len(m.turns)-1)
@@ -45,6 +47,8 @@ func (m *cogScriptedLLM) GenerateContent(_ context.Context, _ *model.LLMRequest,
 type cogFailingLLM struct{ err error }
 
 func (m *cogFailingLLM) Name() string { return "cog-failing" }
+
+func (m *cogFailingLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m *cogFailingLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) { yield(nil, m.err) }
@@ -128,9 +132,14 @@ func TestHandlePromptToolCallStream(t *testing.T) {
 	}
 	// The tool does not exist, so the agent's own not-found report comes back
 	// as the result payload. Only its envelope is pinned; the prose is the
-	// agent's, not this handler's.
-	if !strings.HasPrefix(lines[4], `{"type":"tool_result","agent":"pi","content":"{\"error\":\"tool 'search' not found.`) {
+	// agent's, not this handler's — and it is ADK's wording, which changes
+	// between releases (v2.11.0 rewrote it), so matching the tool name it
+	// names is the most this handler can be held to.
+	if !strings.HasPrefix(lines[4], `{"type":"tool_result","agent":"pi","content":"{\"error\":\"`) {
 		t.Errorf("tool_result = %s", lines[4])
+	}
+	if !strings.Contains(lines[4], "search") {
+		t.Errorf("tool_result does not name the missing tool: %s", lines[4])
 	}
 	if !strings.HasSuffix(lines[4], `","tool_name":"search"}`) {
 		t.Errorf("tool_result envelope = %s", lines[4])
