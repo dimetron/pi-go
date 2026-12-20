@@ -19,6 +19,8 @@ type mockLLM struct {
 
 func (m *mockLLM) Name() string { return m.name }
 
+func (m *mockLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (m *mockLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		yield(&model.LLMResponse{
@@ -143,6 +145,8 @@ func TestWrapModel_NoUsageMetadata(t *testing.T) {
 type noUsageMockLLM struct{}
 
 func (m *noUsageMockLLM) Name() string { return "no-usage" }
+
+func (m *noUsageMockLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m *noUsageMockLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {

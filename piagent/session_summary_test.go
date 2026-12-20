@@ -32,6 +32,8 @@ type sessionSummarizerLLM struct {
 
 func (f *sessionSummarizerLLM) Name() string { return "session-summarizer" }
 
+func (f *sessionSummarizerLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (f *sessionSummarizerLLM) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	f.mu.Lock()
 	f.calls++

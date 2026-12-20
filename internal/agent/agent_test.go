@@ -40,6 +40,8 @@ type mockLLM struct {
 
 func (m *mockLLM) Name() string { return m.name }
 
+func (m *mockLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (m *mockLLM) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		resp := &model.LLMResponse{
@@ -60,6 +62,8 @@ type toolCallingLLM struct {
 }
 
 func (m *toolCallingLLM) Name() string { return m.name }
+
+func (m *toolCallingLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m *toolCallingLLM) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	m.mu.Lock()
@@ -1171,6 +1175,8 @@ type multiToolLLM struct {
 
 func (m *multiToolLLM) Name() string { return m.name }
 
+func (m *multiToolLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (m *multiToolLLM) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	m.mu.Lock()
 	call := m.callCount
@@ -1394,6 +1400,8 @@ type capturingLLM struct {
 }
 
 func (m *capturingLLM) Name() string { return m.name }
+
+func (m *capturingLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m *capturingLLM) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	m.mu.Lock()

@@ -39,6 +39,8 @@ type goalLoopLLM struct {
 
 func (m *goalLoopLLM) Name() string { return m.name }
 
+func (m *goalLoopLLM) Capabilities() llmmodel.Capabilities { return llmmodel.Capabilities{} }
+
 func (m *goalLoopLLM) GenerateContent(_ context.Context, req *llmmodel.LLMRequest, _ bool) iter.Seq2[*llmmodel.LLMResponse, error] {
 	m.mu.Lock()
 	m.turns++

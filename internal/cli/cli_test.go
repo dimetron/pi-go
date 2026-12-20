@@ -33,6 +33,8 @@ type cliMockLLM struct {
 
 func (m *cliMockLLM) Name() string { return m.name }
 
+func (m *cliMockLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (m *cliMockLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		yield(&model.LLMResponse{
@@ -48,6 +50,8 @@ type cliErrorLLM struct {
 }
 
 func (m *cliErrorLLM) Name() string { return m.name }
+
+func (m *cliErrorLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m *cliErrorLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
@@ -65,6 +69,8 @@ type cliToolCallingLLM struct {
 }
 
 func (m *cliToolCallingLLM) Name() string { return m.name }
+
+func (m *cliToolCallingLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m *cliToolCallingLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	m.mu.Lock()

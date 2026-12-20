@@ -19,6 +19,8 @@ type apiErrorLLM struct{ msg string }
 
 func (m *apiErrorLLM) Name() string { return "api-error" }
 
+func (m *apiErrorLLM) Capabilities() llmmodel.Capabilities { return llmmodel.Capabilities{} }
+
 func (m *apiErrorLLM) GenerateContent(_ context.Context, _ *llmmodel.LLMRequest, _ bool) iter.Seq2[*llmmodel.LLMResponse, error] {
 	return func(yield func(*llmmodel.LLMResponse, error) bool) {
 		yield(&llmmodel.LLMResponse{

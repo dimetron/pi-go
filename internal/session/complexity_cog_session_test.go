@@ -448,6 +448,8 @@ type cogStep struct {
 
 func (m *cogScriptLLM) Name() string { return "cog-script-model" }
 
+func (m *cogScriptLLM) Capabilities() adkmodel.Capabilities { return adkmodel.Capabilities{} }
+
 func (m *cogScriptLLM) GenerateContent(
 	_ context.Context, _ *adkmodel.LLMRequest, _ bool,
 ) iter.Seq2[*adkmodel.LLMResponse, error] {

@@ -19,6 +19,8 @@ type pingMockLLM struct {
 
 func (m *pingMockLLM) Name() string { return m.name }
 
+func (m *pingMockLLM) Capabilities() llmmodel.Capabilities { return llmmodel.Capabilities{} }
+
 func (m *pingMockLLM) GenerateContent(_ context.Context, _ *llmmodel.LLMRequest, _ bool) iter.Seq2[*llmmodel.LLMResponse, error] {
 	return func(yield func(*llmmodel.LLMResponse, error) bool) {
 		yield(&llmmodel.LLMResponse{
@@ -40,6 +42,8 @@ type pingErrorLLM struct{}
 
 func (m *pingErrorLLM) Name() string { return "error-model" }
 
+func (m *pingErrorLLM) Capabilities() llmmodel.Capabilities { return llmmodel.Capabilities{} }
+
 func (m *pingErrorLLM) GenerateContent(_ context.Context, _ *llmmodel.LLMRequest, _ bool) iter.Seq2[*llmmodel.LLMResponse, error] {
 	return func(yield func(*llmmodel.LLMResponse, error) bool) {
 		yield(nil, fmt.Errorf("connection refused"))
@@ -50,6 +54,8 @@ func (m *pingErrorLLM) GenerateContent(_ context.Context, _ *llmmodel.LLMRequest
 type pingEmptyLLM struct{}
 
 func (m *pingEmptyLLM) Name() string { return "empty-model" }
+
+func (m *pingEmptyLLM) Capabilities() llmmodel.Capabilities { return llmmodel.Capabilities{} }
 
 func (m *pingEmptyLLM) GenerateContent(_ context.Context, _ *llmmodel.LLMRequest, _ bool) iter.Seq2[*llmmodel.LLMResponse, error] {
 	return func(yield func(*llmmodel.LLMResponse, error) bool) {

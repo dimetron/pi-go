@@ -1,6 +1,6 @@
 {
   "provider": "openai",
-  "fetched_at": "2026-12-12T00:00:00Z",
+  "fetched_at": "2026-12-20T00:00:00Z",
   "models": [
     {
       "id": "chat-latest",
@@ -229,7 +229,7 @@
     {
       "id": "gpt-6-luna-healthcare",
       "owned_by": "system",
-      "release_date": "2026-09-22"
+      "release_date": "2026-12-11"
     },
     {
       "id": "gpt-6-sol",
@@ -254,7 +254,7 @@
     {
       "id": "gpt-6.1-terra-healthcare",
       "owned_by": "system",
-      "release_date": "2026-10-26"
+      "release_date": "2026-12-11"
     },
     {
       "id": "gpt-6.2-astra",
@@ -278,11 +278,13 @@
     },
     {
       "id": "gpt-6.3-astra",
-      "owned_by": "system"
+      "owned_by": "system",
+      "release_date": "2026-12-11"
     },
     {
       "id": "gpt-6.3-astra-healthcare",
-      "owned_by": "system"
+      "owned_by": "system",
+      "release_date": "2026-12-11"
     },
     {
       "id": "gpt-audio",
@@ -310,6 +312,10 @@
     },
     {
       "id": "gpt-live-1.1",
+      "owned_by": "system"
+    },
+    {
+      "id": "gpt-live-1.2",
       "owned_by": "system"
     },
     {

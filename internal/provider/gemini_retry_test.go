@@ -26,6 +26,8 @@ type scriptedYield struct {
 
 func (s *scriptedLLM) Name() string { return "scripted" }
 
+func (s *scriptedLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (s *scriptedLLM) GenerateContent(context.Context, *model.LLMRequest, bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		i := s.calls

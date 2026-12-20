@@ -28,6 +28,8 @@ type skillCapturingLLM struct {
 
 func (m *skillCapturingLLM) Name() string { return m.name }
 
+func (m *skillCapturingLLM) Capabilities() adkmodel.Capabilities { return adkmodel.Capabilities{} }
+
 func (m *skillCapturingLLM) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
 	if req != nil && req.Config != nil && req.Config.SystemInstruction != nil {
 		var sb strings.Builder

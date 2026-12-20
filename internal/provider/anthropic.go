@@ -103,6 +103,14 @@ func NewAnthropic(_ context.Context, modelName, apiKey, baseURL, thinkingLevel s
 
 func (m *anthropicModel) Name() string { return m.modelName }
 
+// Capabilities reports what this client can accept beyond the basics. The
+// zero value is the honest answer: this transport builds its request from
+// req.Contents and req.Config.Tools and never reads ResponseSchema, so a
+// native output schema sent alongside tools would be dropped on the floor.
+// ADK reads this to decide between that and the synthetic set_model_response
+// tool, and only for an agent that sets an OutputSchema.
+func (m *anthropicModel) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func isAnthropicOAuthToken(apiKey string) bool {
 	return strings.Contains(apiKey, "sk-ant-oat")
 }

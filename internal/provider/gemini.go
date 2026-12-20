@@ -98,6 +98,12 @@ var _ model.LLM = geminiRetryModel{}
 
 func (m geminiRetryModel) Name() string { return m.inner.Name() }
 
+// Capabilities forwards the wrapped model's answer. ADK asks before deciding
+// whether an agent's output schema is sent natively or routed through the
+// synthetic set_model_response tool; the retry wrapper changes nothing about
+// what the Gemini SDK can accept, so it must not change this answer either.
+func (m geminiRetryModel) Capabilities() model.Capabilities { return m.inner.Capabilities() }
+
 // GenerateContent forwards to the wrapped model, retrying a streaming request
 // that fails before producing output. A non-streaming call is passed straight
 // through: it has no partial state to protect, and the SDK's own retry already

@@ -28,6 +28,9 @@ type stubLLM struct {
 }
 
 func (s *stubLLM) Name() string { return s.name }
+
+func (s *stubLLM) Capabilities() adkmodel.Capabilities { return adkmodel.Capabilities{} }
+
 func (s *stubLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
 	return func(yield func(*adkmodel.LLMResponse, error) bool) {
 		yield(&adkmodel.LLMResponse{Content: genai.NewContentFromText("ok", genai.RoleModel)}, nil)

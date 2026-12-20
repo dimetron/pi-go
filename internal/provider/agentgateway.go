@@ -144,6 +144,12 @@ var _ model.LLM = gatewayGeminiWireName{}
 
 func (m gatewayGeminiWireName) Name() string { return m.inner.Name() }
 
+// Capabilities forwards the wrapped model's answer: the wire-name rewrite
+// touches the model name in the URL path and nothing about the request shape.
+func (m gatewayGeminiWireName) Capabilities() model.Capabilities {
+	return m.inner.Capabilities()
+}
+
 // GenerateContent forwards to the wrapped model with the wire model name set.
 //
 // The name escaped is the one the request is actually for, not the one this

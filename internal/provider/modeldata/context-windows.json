@@ -113,6 +113,10 @@
     "gemini-": 1048576
   },
   "mistral": {
+    "mistral-5-0-flash": 1048576,
+    "mistral-5-0-nano": 1048576,
+    "mistral-5-flash": 1048576,
+    "mistral-5-nano": 1048576,
     "mistral-large-2512": 256000,
     "mistral-large-latest": 256000,
     "mistral-medium-2603": 128000,

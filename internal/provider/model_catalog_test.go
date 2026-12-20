@@ -80,6 +80,7 @@ func TestEmbeddedContextWindows(t *testing.T) {
 		{"claude-3-5-sonnet", 200_000},
 		{"gemini-3.7-flash", 1_048_576},
 		{"gemini-3.6-flash", 1_048_576},
+		{"mistral-5-flash", 1_048_576},
 		{"phi4:14b", 16_384},
 	}
 	for _, tt := range tests {

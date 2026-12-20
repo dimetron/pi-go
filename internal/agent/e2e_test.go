@@ -37,6 +37,8 @@ type scenarioStep struct {
 
 func (m *scenarioLLM) Name() string { return m.name }
 
+func (m *scenarioLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (m *scenarioLLM) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	m.mu.Lock()
 	idx := m.callIdx
@@ -608,6 +610,8 @@ type declRecordingLLM struct {
 	mu    sync.Mutex
 	decls []string
 }
+
+func (d *declRecordingLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (d *declRecordingLLM) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	if req.Config != nil {

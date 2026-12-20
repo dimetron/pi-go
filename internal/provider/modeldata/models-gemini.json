@@ -1,23 +1,10 @@
 {
   "provider": "gemini",
-  "fetched_at": "2026-12-12T00:00:00Z",
+  "fetched_at": "2026-12-20T00:00:00Z",
   "models": [
     {
       "id": "antigravity-preview-05-2026",
       "owned_by": "Antigravity Agent Preview"
-    },
-    {
-      "id": "antigravity-preview-09-2026",
-      "owned_by": "Antigravity Agent Preview"
-    },
-    {
-      "id": "antigravity-preview-latest",
-      "owned_by": "Antigravity Agent Preview Latest"
-    },
-    {
-      "id": "deep-research-max-preview-04-2026",
-      "owned_by": "Deep Research Max Preview (Apr-21-2026)",
-      "release_date": "2026-04-21"
     },
     {
       "id": "gemini-2.5-computer-use-preview-10-2025",
@@ -143,6 +130,10 @@
       "release_date": "2026-11-10"
     },
     {
+      "id": "gemini-4-helium",
+      "owned_by": "Gemini 4 Helium"
+    },
+    {
       "id": "gemini-4-hydrogen",
       "owned_by": "Gemini 4 Hydrogen",
       "release_date": "2026-11-12"
@@ -161,6 +152,10 @@
       "id": "gemini-flash-lite-latest",
       "owned_by": "Gemini Flash-Lite Latest",
       "release_date": "2026-07-21"
+    },
+    {
+      "id": "gemini-helium",
+      "owned_by": "Gemini Helium"
     },
     {
       "id": "gemini-nano-banana-2.1",
@@ -216,6 +211,10 @@
     {
       "id": "lyria-3.5",
       "owned_by": "Lyria 3.5"
+    },
+    {
+      "id": "lyria-4",
+      "owned_by": "Lyria 4"
     },
     {
       "id": "nano-banana-pro-preview",

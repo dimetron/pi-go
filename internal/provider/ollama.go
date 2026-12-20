@@ -167,6 +167,11 @@ func (t *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func (m *ollamaModel) Name() string { return m.modelName }
 
+// Capabilities reports the zero value: this transport never reads
+// req.Config.ResponseSchema, so a native output schema alongside tools would
+// not reach the daemon. See anthropicModel.Capabilities.
+func (m *ollamaModel) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (m *ollamaModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		chatReq := m.buildChatRequest(req)

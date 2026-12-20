@@ -32,6 +32,8 @@ type cogScriptedLLM struct {
 
 func (m *cogScriptedLLM) Name() string { return "cog-scripted" }
 
+func (m *cogScriptedLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (m *cogScriptedLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		i := min(m.n, len(m.turns)-1)
@@ -45,6 +47,8 @@ func (m *cogScriptedLLM) GenerateContent(_ context.Context, _ *model.LLMRequest,
 type cogFailingLLM struct{ err error }
 
 func (m *cogFailingLLM) Name() string { return "cog-failing" }
+
+func (m *cogFailingLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m *cogFailingLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) { yield(nil, m.err) }
@@ -128,12 +132,30 @@ func TestHandlePromptToolCallStream(t *testing.T) {
 	}
 	// The tool does not exist, so the agent's own not-found report comes back
 	// as the result payload. Only its envelope is pinned; the prose is the
-	// agent's, not this handler's.
-	if !strings.HasPrefix(lines[4], `{"type":"tool_result","agent":"pi","content":"{\"error\":\"tool 'search' not found.`) {
-		t.Errorf("tool_result = %s", lines[4])
+	// agent's, not this handler's — and it is ADK's wording, which changes
+	// between releases (v2.11.0 rewrote it). So decode the payload and require
+	// the error to name the missing tool, rather than grepping the line: the
+	// envelope already ends in "tool_name":"search", which would let a bare
+	// Contains check pass even if the error named something else entirely.
+	var result struct {
+		Type     string `json:"type"`
+		Content  string `json:"content"`
+		ToolName string `json:"tool_name"`
 	}
-	if !strings.HasSuffix(lines[4], `","tool_name":"search"}`) {
-		t.Errorf("tool_result envelope = %s", lines[4])
+	if err := json.Unmarshal([]byte(lines[4]), &result); err != nil {
+		t.Fatalf("tool_result is not JSON: %v (%s)", err, lines[4])
+	}
+	if result.Type != "tool_result" || result.ToolName != "search" {
+		t.Errorf("tool_result envelope = %+v", result)
+	}
+	var payload struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(result.Content), &payload); err != nil {
+		t.Fatalf("tool_result content is not JSON: %v (%s)", err, result.Content)
+	}
+	if !strings.Contains(payload.Error, "search") {
+		t.Errorf("tool_result error does not name the missing tool: %q", payload.Error)
 	}
 	if lines[5] != `{"type":"text_delta","agent":"pi","delta":"done"}` {
 		t.Errorf("trailing text_delta = %s", lines[5])

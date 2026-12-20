@@ -386,6 +386,8 @@ type commitMockResponse struct {
 
 func (m *commitMockLLM) Name() string { return "commit-mock" }
 
+func (m *commitMockLLM) Capabilities() llmmodel.Capabilities { return llmmodel.Capabilities{} }
+
 func (m *commitMockLLM) GenerateContent(_ context.Context, _ *llmmodel.LLMRequest, _ bool) iter.Seq2[*llmmodel.LLMResponse, error] {
 	return func(yield func(*llmmodel.LLMResponse, error) bool) {
 		for _, r := range m.responses {

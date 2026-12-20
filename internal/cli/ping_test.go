@@ -38,6 +38,8 @@ type pingMockLLM struct {
 
 func (m *pingMockLLM) Name() string { return m.name }
 
+func (m *pingMockLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (m *pingMockLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		if m.err != nil {
@@ -60,6 +62,8 @@ type cliThinkingLLM struct {
 }
 
 func (m *cliThinkingLLM) Name() string { return m.name }
+
+func (m *cliThinkingLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m *cliThinkingLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
@@ -194,6 +198,8 @@ type streamAwareMockLLM struct {
 }
 
 func (m *streamAwareMockLLM) Name() string { return m.name }
+
+func (m *streamAwareMockLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m *streamAwareMockLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
