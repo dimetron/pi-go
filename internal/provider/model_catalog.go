@@ -127,10 +127,22 @@ func loadKnownModels() (map[string][]string, error) {
 		// therefore cannot see them, so they have to be curated here — this
 		// list is the only source that survives a snapshot regeneration, since
 		// the check-in replaces modeldata/models-openrouter.json wholesale.
+		//
+		// The three z-ai/glm entries are the other shape of "cannot see": the
+		// list is filtered by the ACCOUNT's allowed-providers setting before it
+		// reaches us, so a model OpenRouter still lists and still serves
+		// disappears from the authenticated feed — exactly the allowlist case
+		// CatalogFor's doc comment warns about. These three are served only by
+		// deepinfra, which this account excludes, and the 2026-12-20 refresh
+		// dropped them for that reason alone. They are listed publicly, priced
+		// and text-output; the unauthenticated GET /v1/models returns all three.
 		"openrouter": {
 			"~openai/gpt-latest",
 			"google/gemini-2.5-pro-preview-05-06",
 			"inception/mercury-2.5-preview",
+			"z-ai/glm-4.6",
+			"z-ai/glm-4.7",
+			"z-ai/glm-5.1",
 		},
 	}
 

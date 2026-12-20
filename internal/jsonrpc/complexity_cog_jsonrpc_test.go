@@ -133,16 +133,29 @@ func TestHandlePromptToolCallStream(t *testing.T) {
 	// The tool does not exist, so the agent's own not-found report comes back
 	// as the result payload. Only its envelope is pinned; the prose is the
 	// agent's, not this handler's — and it is ADK's wording, which changes
-	// between releases (v2.11.0 rewrote it), so matching the tool name it
-	// names is the most this handler can be held to.
-	if !strings.HasPrefix(lines[4], `{"type":"tool_result","agent":"pi","content":"{\"error\":\"`) {
-		t.Errorf("tool_result = %s", lines[4])
+	// between releases (v2.11.0 rewrote it). So decode the payload and require
+	// the error to name the missing tool, rather than grepping the line: the
+	// envelope already ends in "tool_name":"search", which would let a bare
+	// Contains check pass even if the error named something else entirely.
+	var result struct {
+		Type     string `json:"type"`
+		Content  string `json:"content"`
+		ToolName string `json:"tool_name"`
 	}
-	if !strings.Contains(lines[4], "search") {
-		t.Errorf("tool_result does not name the missing tool: %s", lines[4])
+	if err := json.Unmarshal([]byte(lines[4]), &result); err != nil {
+		t.Fatalf("tool_result is not JSON: %v (%s)", err, lines[4])
 	}
-	if !strings.HasSuffix(lines[4], `","tool_name":"search"}`) {
-		t.Errorf("tool_result envelope = %s", lines[4])
+	if result.Type != "tool_result" || result.ToolName != "search" {
+		t.Errorf("tool_result envelope = %+v", result)
+	}
+	var payload struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(result.Content), &payload); err != nil {
+		t.Fatalf("tool_result content is not JSON: %v (%s)", err, result.Content)
+	}
+	if !strings.Contains(payload.Error, "search") {
+		t.Errorf("tool_result error does not name the missing tool: %q", payload.Error)
 	}
 	if lines[5] != `{"type":"text_delta","agent":"pi","delta":"done"}` {
 		t.Errorf("trailing text_delta = %s", lines[5])
