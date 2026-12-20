@@ -311,3 +311,114 @@ func TestATIFBranchSwitchLeavesASiblingTrajectory(t *testing.T) {
 		t.Errorf("sibling parent = %q, want %q", parents[side], id)
 	}
 }
+
+// TestATIFChildSessionNamesItsParent checks that a session spawned by another
+// session records the parent in its trajectory header.
+func TestATIFChildSessionNamesItsParent(t *testing.T) {
+	svc, dir, sess := newATIFSession(t)
+	ctx := context.Background()
+	id := sess.ID()
+	if err := svc.UpdateAgentContext(id, &AgentContext{AgentType: "worker", ParentID: "parent-session"}); err != nil {
+		t.Fatal(err)
+	}
+	// A new process picks the agent context up from meta.json.
+	child, err := NewFileService(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := child.Get(ctx, &session.GetRequest{AppName: "pi-go", UserID: "u", SessionID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.AppendEvent(ctx, got.Session, atifTextEvent("e1", "user", "do the task", 0)); err != nil {
+		t.Fatal(err)
+	}
+	header := readATIFEvents(t, dir, id)[1].Event.Trajectory
+	if header.ParentTrajectoryID != "parent-session" || header.ParentReason != "subagent" {
+		t.Errorf("header parent = %q (%q), want parent-session (subagent)", header.ParentTrajectoryID, header.ParentReason)
+	}
+}
+
+// TestATIFEventsFailureIsNotFatal checks that the session keeps working when
+// the events document cannot be written: it is a derived record, and losing
+// it must never lose the session.
+func TestATIFEventsFailureIsNotFatal(t *testing.T) {
+	svc, dir, sess := newATIFSession(t)
+	ctx := context.Background()
+	id := sess.ID()
+	if err := svc.AppendEvent(ctx, sess, atifTextEvent("e1", "user", "the first message of the session", 0)); err != nil {
+		t.Fatal(err)
+	}
+	// Put a non-empty directory where the document belongs.
+	doc := filepath.Join(dir, id, atif.EventsFileName)
+	if err := os.Remove(doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(doc, "in-the-way"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	steps := map[string]func() error{
+		"AppendEvent": func() error {
+			return svc.AppendEvent(ctx, sess, atifTextEvent("e2", "user", "the second message of the session", time.Second))
+		},
+		"SetSessionModel":    func() error { return svc.SetSessionModel(id, "another-model") },
+		"SetSessionVersion":  func() error { return svc.SetSessionVersion(id, "9.9.9") },
+		"SetSessionProvider": func() error { return svc.SetSessionProvider(id, "another-provider", "") },
+		"ClearEvents":        func() error { return svc.ClearEvents(id, "pi-go", "u") },
+	}
+	for _, name := range []string{"AppendEvent", "SetSessionModel", "SetSessionVersion", "SetSessionProvider", "ClearEvents"} {
+		if err := steps[name](); err != nil {
+			t.Errorf("%s failed because the events document is unwritable: %v", name, err)
+		}
+	}
+	// A reload, which tries to backfill the document, also still works.
+	fresh, err := NewFileService(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fresh.Get(ctx, &session.GetRequest{AppName: "pi-go", UserID: "u", SessionID: id}); err != nil {
+		t.Errorf("loading the session failed: %v", err)
+	}
+	var out bytes.Buffer
+	if err := fresh.ExportTrajectory(id, &out); err == nil {
+		t.Error("exporting an unreadable events document reported no error")
+	}
+}
+
+// TestATIFAutoCompactionIsRecorded checks that an automatic summarization is
+// written to the events document with the limit trigger.
+func TestATIFAutoCompactionIsRecorded(t *testing.T) {
+	svc, dir, sess := newATIFSession(t)
+	ctx := context.Background()
+	id := sess.ID()
+	long := string(bytes.Repeat([]byte("word "), 400))
+	for i := range 8 {
+		author := "user"
+		if i%2 == 1 {
+			author = "pi"
+		}
+		if err := svc.AppendEvent(ctx, sess, atifTextEvent(fmt.Sprintf("e%d", i), author, long, time.Duration(i)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := DefaultAutoCompactConfig()
+	cfg.KeepRecentEvents = 2
+	summarizer := func([]*session.Event) (string, error) { return "summary of the first part", nil }
+	// A body at the size of the window forces the summarize stage.
+	outcome, err := svc.AutoCompact(id, "pi-go", "u", 1000, 1000, cfg, summarizer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Action != CompactionSummarize {
+		t.Fatalf("outcome = %v, want a summarization", outcome.Action)
+	}
+	records := readATIFEvents(t, dir, id)
+	c := records[len(records)-1].Event.Step.Compaction
+	if c == nil || c.Trigger != "limit" || c.Boundary != "replace" || c.Summary != "summary of the first part" || c.EventIDStart != "e0" {
+		t.Fatalf("compaction = %+v", c)
+	}
+	if c.TokensBefore == nil || *c.TokensBefore != int64(outcome.TokensBefore) || c.TokensAfter == nil || *c.TokensAfter != int64(outcome.TokensAfter) {
+		t.Errorf("compaction tokens = %+v, want the outcome's %d -> %d", c, outcome.TokensBefore, outcome.TokensAfter)
+	}
+}

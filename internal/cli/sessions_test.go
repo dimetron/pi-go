@@ -186,3 +186,22 @@ func TestSessionsArchiveCmd(t *testing.T) {
 		t.Errorf("the session's events are not in the archive: %v", found)
 	}
 }
+
+// TestSessionsCmdUsesTheConfiguredDirectory checks that without --session-dir
+// the commands work on the sessions directory pi itself uses.
+func TestSessionsCmdUsesTheConfiguredDirectory(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PI_SESSIONS_DIR", dir)
+	sessionForCLI(t, dir)
+
+	out, err := runSessionsCmd(t, "archive", "--older-than", "1d", "--dry-run")
+	if err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	if !strings.Contains(out, "Would archive 0 sessions") || !strings.Contains(out, "kept 1") {
+		t.Errorf("output = %q", out)
+	}
+	if _, err := runSessionsCmd(t, "archive", "--older-than", "soon"); err == nil {
+		t.Error("an unparseable age was accepted")
+	}
+}
