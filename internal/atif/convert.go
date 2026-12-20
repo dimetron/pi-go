@@ -22,19 +22,41 @@ func ConvertEvent(event *session.Event, stepID int) []Step {
 		Source:    mapSource(event),
 	}
 
-	var texts []string
+	var texts, thoughts, failed []string
 	for _, part := range event.Content.Parts {
-		if part.Text != "" && !part.Thought {
+		if part == nil {
+			continue
+		}
+		switch {
+		case part.Text == "":
+		case part.Thought:
+			thoughts = append(thoughts, part.Text)
+		default:
 			texts = append(texts, part.Text)
 		}
 		appendToolCall(&step, part.FunctionCall)
 		appendObservation(&step, part.FunctionResponse)
+		if part.FunctionResponse != nil {
+			if _, isError := toolError(part.FunctionResponse.Response); isError {
+				failed = append(failed, step.Observation.Results[len(step.Observation.Results)-1].SourceCallID)
+			}
+		}
 	}
 
 	step.Message = buildMessage(texts)
+	step.Metrics = metricsV1(event.UsageMetadata)
+	if step.Source == "agent" {
+		// Reasoning and the serving model describe a model call.
+		step.ReasoningContent = strings.Join(thoughts, "\n")
+		step.ModelName = event.ModelVersion
+	}
+	if len(failed) > 0 {
+		// v1.6 has no field for a failed tool call; v2 does (Action.errored).
+		step.Extra = map[string]any{"errored_call_ids": failed}
+	}
 
 	// Skip steps with no meaningful content.
-	if step.Message == "" && len(step.ToolCalls) == 0 && step.Observation == nil {
+	if step.Message == "" && step.ReasoningContent == "" && len(step.ToolCalls) == 0 && step.Observation == nil {
 		return nil
 	}
 
@@ -128,5 +150,21 @@ func buildMessage(texts []string) any {
 			parts[i] = ContentPart{Type: "text", Text: t}
 		}
 		return parts
+	}
+}
+
+// metricsV1 maps provider usage onto the v1 metric names. Completion tokens
+// include reasoning tokens, as they do in the v2 mapping (see stepMetrics).
+func metricsV1(u *genai.GenerateContentResponseUsageMetadata) *Metrics {
+	if u == nil {
+		return nil
+	}
+	if u.PromptTokenCount == 0 && u.CandidatesTokenCount == 0 && u.ThoughtsTokenCount == 0 {
+		return nil
+	}
+	return &Metrics{
+		PromptTokens:     int(max(u.PromptTokenCount, u.CachedContentTokenCount)),
+		CompletionTokens: int(u.CandidatesTokenCount) + int(u.ThoughtsTokenCount),
+		CachedTokens:     int(u.CachedContentTokenCount),
 	}
 }

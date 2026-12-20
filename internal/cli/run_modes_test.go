@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -82,7 +83,10 @@ func TestRunInteractive_CancelContext(t *testing.T) {
 	case <-done:
 		// Either nil or an error from TUI is acceptable.
 	case <-time.After(30 * time.Second):
-		t.Fatal("runInteractive did not exit in time")
+		// Say where it is stuck: this has only ever hung on Windows CI, where
+		// nobody can attach a debugger.
+		buf := make([]byte, 1<<20)
+		t.Fatalf("runInteractive did not exit in time; goroutines:\n%s", buf[:runtime.Stack(buf, true)])
 	}
 }
 

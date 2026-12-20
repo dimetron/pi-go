@@ -18,9 +18,9 @@ import (
 type SessionStatsInput struct {
 	// Number of hours to look back. Default: 24.
 	Hours int `json:"hours,omitempty"`
-	// Minimum tool calls to flag as high-usage. Default: 20.
+	// Minimum tool calls to flag as high-usage. Default: 100.
 	HighToolCalls int `json:"high_tool_calls,omitempty"`
-	// Minimum turns to flag as excessive cycles. Default: 5.
+	// Minimum turns to flag as excessive cycles. Default: 50.
 	HighTurns int `json:"high_turns,omitempty"`
 	// Show all sessions (not just anomalous ones). Default: false.
 	All bool `json:"all,omitempty"`
@@ -58,6 +58,18 @@ type sessionStat struct {
 	LastTime    time.Time
 	Anomalies   []string
 }
+
+// DefaultHighToolCalls and DefaultHighTurns are the thresholds above which a
+// session is flagged when the caller sets none.
+//
+// They are set where an ordinary working session stays under them. The
+// previous defaults of 20 tool calls and 5 turns flagged most sessions that
+// did any real work, which made the anomaly list a list of sessions and
+// taught its reader to ignore it.
+const (
+	DefaultHighToolCalls = 100
+	DefaultHighTurns     = 50
+)
 
 // defaultHighGitOps is the threshold above which a session is flagged for
 // excessive git operations. It is not currently user-configurable.
@@ -107,10 +119,10 @@ func resolveSessionStatsOptions(input SessionStatsInput) (sessionStatsOptions, e
 
 	// Resolve thresholds.
 	if opts.highToolCalls <= 0 {
-		opts.highToolCalls = 20
+		opts.highToolCalls = DefaultHighToolCalls
 	}
 	if opts.highTurns <= 0 {
-		opts.highTurns = 5
+		opts.highTurns = DefaultHighTurns
 	}
 
 	// Resolve lookback.

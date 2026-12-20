@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"google.golang.org/adk/v2/session"
 )
@@ -14,9 +15,25 @@ import (
 type SessionMeta struct {
 	SessionID string
 	AgentName string
-	Model     string
-	WorkDir   string
+	// Version is the pi-go build that produced the session.
+	Version string
+	Model   string
+	// Provider is the backend serving Model.
+	Provider string
+	WorkDir  string
+	// OS and Arch describe the host the session ran on.
+	OS   string
+	Arch string
+	// ParentSessionID is set for a session spawned by another session.
+	ParentSessionID string
 }
+
+// flushInterval bounds how stale the v1 file may be in the middle of a turn.
+// Writing it means re-encoding every step so far, so doing that for each
+// event makes a session's total write cost grow with the square of its
+// length. Tool calls and results inside a turn are batched instead; messages
+// and Close always flush.
+const flushInterval = 30 * time.Second
 
 // Writer manages incremental writing of an ATIF trajectory file.
 // It is safe for concurrent use; each AppendEvent call converts the event,
@@ -29,7 +46,10 @@ type Writer struct {
 	// TestWriterAppendEvents_FlushedExactlyOnce reads it instead of
 	// racing a poller against os.Rename to observe temp-file appearance.
 	flushCount int
-	mu         sync.Mutex
+	lastFlush  time.Time
+	// now is the clock, replaceable in tests.
+	now func() time.Time
+	mu  sync.Mutex
 }
 
 // FlushCount returns the number of times flush() has completed successfully
@@ -48,12 +68,14 @@ func NewWriter(filePath string, meta SessionMeta) *Writer {
 	w := &Writer{
 		filePath:    filePath,
 		stepCounter: 1,
+		now:         time.Now,
 	}
 	w.trajectory = Trajectory{
 		SchemaVersion: SchemaVersion,
 		SessionID:     meta.SessionID,
 		Agent: AgentInfo{
 			Name:      meta.AgentName,
+			Version:   meta.Version,
 			ModelName: meta.Model,
 		},
 	}
@@ -63,8 +85,28 @@ func NewWriter(filePath string, meta SessionMeta) *Writer {
 	return w
 }
 
+// SetModel updates the model named in the trajectory header. A session is
+// created before its model is known, so the header starts as a placeholder
+// and is corrected here. The change reaches the file with the next flush.
+func (w *Writer) SetModel(model string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.trajectory.Agent.ModelName = model
+}
+
+// SetVersion updates the agent version named in the trajectory header.
+func (w *Writer) SetVersion(version string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.trajectory.Agent.Version = version
+}
+
 // AppendEvent converts a session event into ATIF step(s) and appends them
-// to the trajectory. The updated trajectory is atomically flushed to disk.
+// to the trajectory. A tool call or tool result written less than
+// flushInterval after the last flush waits for the next one; every other
+// event rewrites the file. Nothing is lost if the process dies in
+// between: the trajectory is derived from the session's event log and is
+// rebuilt from it on the next load.
 // Returns nil if the event produces no steps (e.g., empty or partial events).
 func (w *Writer) AppendEvent(event *session.Event) error {
 	w.mu.Lock()
@@ -75,10 +117,33 @@ func (w *Writer) AppendEvent(event *session.Event) error {
 		return nil
 	}
 
+	w.append(steps)
+
+	// Only a tool call or a tool result is certain to be followed by another
+	// event, so only those may wait. TurnComplete is no guide here: the runner
+	// sets it on every model response, including the ones that call tools.
+	midTurn := len(steps[0].ToolCalls) > 0 || steps[0].Observation != nil
+	if midTurn && w.now().Sub(w.lastFlush) < flushInterval {
+		return nil
+	}
+	return w.flush()
+}
+
+// append adds steps to the trajectory and their usage to its final metrics.
+func (w *Writer) append(steps []Step) {
 	w.trajectory.Steps = append(w.trajectory.Steps, steps...)
 	w.stepCounter += len(steps)
-
-	return w.flush()
+	for _, step := range steps {
+		if step.Metrics == nil {
+			continue
+		}
+		if w.trajectory.FinalMetrics == nil {
+			w.trajectory.FinalMetrics = &Metrics{}
+		}
+		w.trajectory.FinalMetrics.PromptTokens += step.Metrics.PromptTokens
+		w.trajectory.FinalMetrics.CompletionTokens += step.Metrics.CompletionTokens
+		w.trajectory.FinalMetrics.CachedTokens += step.Metrics.CachedTokens
+	}
 }
 
 // AppendEvents converts each session event into ATIF step(s) and appends them
@@ -104,8 +169,7 @@ func (w *Writer) AppendEvents(events []*session.Event) error {
 		if len(steps) == 0 {
 			continue
 		}
-		w.trajectory.Steps = append(w.trajectory.Steps, steps...)
-		w.stepCounter += len(steps)
+		w.append(steps)
 		flushed = true
 	}
 	if !flushed {
@@ -145,7 +209,8 @@ func (w *Writer) StepCount() int {
 	return len(w.trajectory.Steps)
 }
 
-// Close performs a final flush. It is safe to call multiple times.
+// Close writes any steps still waiting for a flush. It is safe to call
+// multiple times.
 func (w *Writer) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -191,5 +256,6 @@ func (w *Writer) flush() error {
 	}
 
 	w.flushCount++
+	w.lastFlush = w.now()
 	return nil
 }

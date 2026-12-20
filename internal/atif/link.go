@@ -41,12 +41,12 @@ func (w *Writer) LinkSubagentTrajectories(event *session.Event, parentSessionDir
 				continue
 			}
 			w.SetSubagentRef(sourceCallID, relPath)
-			// Flush after linking.
+			// ATIF v1 has room for one reference per result, so a parallel or
+			// chain call links its first child here. The v2 events document
+			// records every child (see canonicalSubagentResult).
 			w.mu.Lock()
 			_ = w.flush()
 			w.mu.Unlock()
-			// For single-mode calls, one link per FunctionResponse is sufficient.
-			// For parallel/chain, we link to the first result's trajectory.
 			return
 		}
 	}

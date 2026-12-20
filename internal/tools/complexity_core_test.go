@@ -729,7 +729,7 @@ func TestResolveSessionStatsOptions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolveSessionStatsOptions: %v", err)
 		}
-		if opts.highToolCalls != 20 || opts.highTurns != 5 || opts.hours != 24 {
+		if opts.highToolCalls != DefaultHighToolCalls || opts.highTurns != DefaultHighTurns || opts.hours != 24 {
 			t.Errorf("opts = %+v, want the documented defaults", opts)
 		}
 		if want := before.Add(-24 * time.Hour); opts.cutoff.Before(want.Add(-time.Minute)) {
@@ -756,7 +756,7 @@ func TestResolveSessionStatsOptions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolveSessionStatsOptions: %v", err)
 		}
-		if opts.highToolCalls != 20 || opts.highTurns != 5 || opts.hours != 24 {
+		if opts.highToolCalls != DefaultHighToolCalls || opts.highTurns != DefaultHighTurns || opts.hours != 24 {
 			t.Errorf("opts = %+v, want the documented defaults", opts)
 		}
 	})
