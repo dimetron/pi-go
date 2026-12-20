@@ -336,10 +336,9 @@ func TestEventWriter_ReportsUnwritablePath(t *testing.T) {
 	if err := NewEventWriter(path, sampleMeta()).AppendCompaction(v2Start, CompactionInfo{Trigger: "manual"}); err == nil {
 		t.Error("AppendCompaction reported no error")
 	}
-	w := NewEventWriter(path, SessionMeta{SessionID: "s", Model: "a"})
-	if err := w.SetModel("b"); err == nil {
-		t.Error("SetModel reported no error")
-	}
+	// SetModel is not checked here: with nothing recorded yet it has nothing
+	// to write, and whether reading the path reports "not found" (Windows) or
+	// "not a directory" (Unix) decides whether it notices at all.
 }
 
 func TestEventWriter_UnencodableResultIsDroppedNotFatal(t *testing.T) {
