@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,8 +37,10 @@ func fakeTTY(t *testing.T) (open func() (*os.File, *os.File, error), in, out *os
 	return func() (*os.File, *os.File, error) { return in, out, nil }, in, out
 }
 
+// closed reports whether f has been closed. It asks with Seek because Stat on
+// Windows answers for a closed file too.
 func closed(f *os.File) bool {
-	_, err := f.Stat()
+	_, err := f.Seek(0, io.SeekCurrent)
 	return errors.Is(err, os.ErrClosed)
 }
 
