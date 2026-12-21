@@ -1,6 +1,6 @@
 {
   "provider": "anthropic",
-  "fetched_at": "2026-12-20T00:00:00Z",
+  "fetched_at": "2026-12-21T00:00:00Z",
   "models": [
     {
       "id": "claude-fable-5",

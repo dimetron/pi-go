@@ -1,6 +1,6 @@
 {
   "provider": "mistral",
-  "fetched_at": "2026-12-20T00:00:00Z",
+  "fetched_at": "2026-12-21T00:00:00Z",
   "models": [
     {
       "id": "codestral-2508",
@@ -169,6 +169,7 @@
     {
       "id": "mistral-5-flash",
       "owned_by": "mistralai",
+      "release_date": "2026-12-17",
       "context_window": 1048576,
       "capabilities": [
         "completion_chat",
@@ -179,6 +180,7 @@
     {
       "id": "mistral-5-nano",
       "owned_by": "mistralai",
+      "release_date": "2026-12-17",
       "context_window": 1048576,
       "capabilities": [
         "completion_chat",
