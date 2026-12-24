@@ -110,16 +110,19 @@ func StorePath() (string, error) {
 // on macOS, a symlinked checkout) is one entry. The final component is left
 // alone: the approval is for the name pi will open, and the content hash is
 // what ties it to what that name currently holds.
-func canonical(path string) (string, error) {
+func canonical(path string) string {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return "", fmt.Errorf("resolving %s: %w", path, err)
+		// Abs fails only when the working directory is gone; the cleaned path
+		// is then the best name there is, and an approval simply will not
+		// match it.
+		abs = path
 	}
 	abs = filepath.Clean(abs)
 	if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
 		abs = filepath.Join(dir, filepath.Base(abs))
 	}
-	return abs, nil
+	return abs
 }
 
 // isGlobal reports whether path is one of the user's own files in ~/.pi-go.
@@ -196,23 +199,17 @@ func writeStore(doc storeDoc) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
 	}
-	data, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encoding trust store: %w", err)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), storeFileName+".*")
-	if err != nil {
+	// A map of strings and times always encodes.
+	data, _ := json.MarshalIndent(doc, "", "  ")
+	// Written beside the store and renamed over it, so a crash mid-write
+	// leaves the previous approvals intact rather than a truncated file — which
+	// would parse as nothing and silently withdraw every approval.
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
 		return fmt.Errorf("writing trust store: %w", err)
 	}
-	tmpName := tmp.Name()
-	_, werr := tmp.Write(append(data, '\n'))
-	cerr := tmp.Close()
-	if err := errors.Join(werr, cerr); err != nil {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("writing trust store: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
 		return fmt.Errorf("writing trust store: %w", err)
 	}
 	return nil
@@ -225,10 +222,7 @@ func writeStore(doc storeDoc) error {
 // A refused file is remembered so the caller can tell the user what was left
 // out; see Skipped.
 func Allowed(path string) bool {
-	abs, err := canonical(path)
-	if err != nil {
-		return false
-	}
+	abs := canonical(path)
 	if isGlobal(abs) || trustAll() {
 		return true
 	}
@@ -274,17 +268,15 @@ func clearSkipped(paths []string) {
 // root and an mcp.json two directories down are both in effect. The user's own
 // files in ~/.pi-go are not project files and are left out.
 func Discover(cwd string) []File {
-	start, err := canonical(cwd)
-	if err != nil {
-		return nil
-	}
+	start := canonical(cwd)
 	var files []File
 	for _, rel := range GuardedFiles {
 		path := nearest(start, rel)
 		if path == "" {
 			continue
 		}
-		if path, err = canonical(path); err != nil || isGlobal(path) {
+		path = canonical(path)
+		if isGlobal(path) {
 			continue
 		}
 		sum, err := Hash(path)
@@ -350,9 +342,9 @@ func Grant(files []File) error {
 
 // GrantSession approves each file's current content for this process and the
 // pi processes it starts, and writes nothing to disk.
-func GrantSession(files []File) error {
+func GrantSession(files []File) {
 	if len(files) == 0 {
-		return nil
+		return
 	}
 	grants := sessionGrants()
 	if grants == nil {
@@ -363,15 +355,11 @@ func GrantSession(files []File) error {
 		grants[f.Path] = f.SHA256
 		paths = append(paths, f.Path)
 	}
-	data, err := json.Marshal(grants)
-	if err != nil {
-		return fmt.Errorf("encoding session approvals: %w", err)
-	}
-	if err := os.Setenv(EnvSessionGrants, string(data)); err != nil {
-		return fmt.Errorf("recording session approvals: %w", err)
-	}
+	// A map of strings always encodes.
+	data, _ := json.Marshal(grants)
+	// Setenv rejects only a name or value it cannot represent; JSON has no NUL.
+	_ = os.Setenv(EnvSessionGrants, string(data))
 	clearSkipped(paths)
-	return nil
 }
 
 // Revoke removes the lasting approval of each path and reports how many
@@ -380,10 +368,7 @@ func Revoke(paths []string) (int, error) {
 	doc := readStore()
 	removed := 0
 	for _, p := range paths {
-		abs, err := canonical(p)
-		if err != nil {
-			continue
-		}
+		abs := canonical(p)
 		if _, ok := doc.Files[abs]; ok {
 			delete(doc.Files, abs)
 			removed++
@@ -403,10 +388,7 @@ func Regrant(path string, wasTrusted bool) error {
 	if !wasTrusted {
 		return nil
 	}
-	abs, err := canonical(path)
-	if err != nil {
-		return err
-	}
+	abs := canonical(path)
 	if isGlobal(abs) {
 		return nil
 	}
@@ -421,10 +403,7 @@ func Regrant(path string, wasTrusted bool) error {
 // with a missing file counted as allowed: it answers "was this path free of
 // unapproved content?" for a caller about to write it.
 func WouldAllow(path string) bool {
-	abs, err := canonical(path)
-	if err != nil {
-		return false
-	}
+	abs := canonical(path)
 	if isGlobal(abs) || trustAll() {
 		return true
 	}

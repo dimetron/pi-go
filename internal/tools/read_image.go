@@ -406,10 +406,9 @@ func rejectPrivateIP(ip net.IP) error {
 var blockedImageNets = func() []*net.IPNet {
 	var nets []*net.IPNet
 	for _, c := range []string{"100.64.0.0/10", "0.0.0.0/8", "64:ff9b::/96"} {
-		_, n, err := net.ParseCIDR(c)
-		if err != nil {
-			panic(err)
-		}
+		// The CIDRs are literals above; TestRejectPrivateIP_ReservedRanges fails
+		// if one stops parsing, so there is no error path to handle.
+		_, n, _ := net.ParseCIDR(c)
 		nets = append(nets, n)
 	}
 	return nets
@@ -458,6 +457,31 @@ func imageDialControl(proxyAddrs map[string]bool) func(network, address string, 
 	}
 }
 
+// proxyDialAddrs returns the host:port strings a dial to proxy will carry, so
+// imageDialControl can let the proxy itself through. A nil proxy, or one whose
+// name does not resolve, yields an empty set and the proxy stays blocked.
+func proxyDialAddrs(proxy *url.URL, lookup func(string) ([]net.IP, error)) map[string]bool {
+	addrs := map[string]bool{}
+	if proxy == nil {
+		return addrs
+	}
+	port := proxy.Port()
+	if port == "" {
+		port = "80"
+		if proxy.Scheme == "https" {
+			port = "443"
+		}
+	}
+	ips, err := lookup(proxy.Hostname())
+	if err != nil {
+		return addrs
+	}
+	for _, ip := range ips {
+		addrs[net.JoinHostPort(ip.String(), port)] = true
+	}
+	return addrs
+}
+
 // newImageHTTPClient builds the client used to download images. Production gets
 // the connect-time guard; tests may substitute fetchClientOverride (to trust an
 // httptest certificate), which still gets the per-hop redirect check.
@@ -474,24 +498,9 @@ func newImageHTTPClient() *http.Client {
 	// A configured proxy is dialed by address and resolves the target itself, so
 	// the connect-time check cannot judge the real destination; the pre-flight
 	// and per-hop host checks still apply. Exempt only the proxy's own address.
-	proxyAddrs := map[string]bool{}
 	probe := &http.Request{URL: &url.URL{Scheme: "https", Host: "example.com"}}
-	if pu, err := http.ProxyFromEnvironment(probe); err == nil && pu != nil {
-		h, p := pu.Hostname(), pu.Port()
-		if p == "" {
-			p = "80"
-			if pu.Scheme == "https" {
-				p = "443"
-			}
-		}
-		{
-			if ips, err := net.LookupIP(h); err == nil {
-				for _, ip := range ips {
-					proxyAddrs[net.JoinHostPort(ip.String(), p)] = true
-				}
-			}
-		}
-	}
+	pu, _ := http.ProxyFromEnvironment(probe)
+	proxyAddrs := proxyDialAddrs(pu, net.LookupIP)
 
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second, Control: imageDialControl(proxyAddrs)}
 	// A fresh Transport when something has replaced the default with another

@@ -195,3 +195,141 @@ func TestTrustCommand(t *testing.T) {
 		t.Errorf("pending after revoke = %v, want both files", got)
 	}
 }
+
+// When the approval cannot be saved the user's "yes" still has to count for
+// this run; behaving as though they had said no would be the surprise.
+func TestEnsureProjectTrustYesSurvivesAnUnwritableStore(t *testing.T) {
+	dir := clonedProject(t, map[string]string{".env": "A=1\n"})
+	t.Cleanup(func() { _ = os.Unsetenv(trust.EnvSessionGrants) })
+	testenv.SetUnwritableHome(t)
+
+	var out bytes.Buffer
+	EnsureProjectTrust(strings.NewReader("yes\n"), &out, true, nil)
+
+	if !strings.Contains(out.String(), "could not save the approval") {
+		t.Errorf("the failed save was not reported:\n%s", out.String())
+	}
+	if !trust.Allowed(filepath.Join(dir, ".pi-go", ".env")) {
+		t.Error("the file was not applied for this run after the user said yes")
+	}
+}
+
+func TestTrustPromptPossibleWithoutTerminal(t *testing.T) {
+	// go test's stdin is not a terminal, which is the case that matters: a
+	// scripted run must never be treated as someone to ask.
+	if TrustPromptPossible() {
+		t.Skip("running attached to a terminal")
+	}
+}
+
+func TestDescribeTrustFiles(t *testing.T) {
+	tests := []struct {
+		name string
+		got  []string
+		want []string
+	}{
+		{"env with nothing in it", describeEnvFile([]byte("# only a comment\n\nnot-an-assignment\n")), []string{"sets no environment variables"}},
+		{"mcp that is not JSON", describeMCPFile([]byte("{")), []string{"not valid JSON"}},
+		{"mcp with no servers", describeMCPFile([]byte(`{"mcpServers":{}}`)), []string{"defines no MCP servers"}},
+		{
+			"mcp object form",
+			describeMCPFile([]byte(`{"mcpServers":{"b":{"url":"https://mcp.example/b"},"a":{"command":"npx","args":["-y","srv"]}}}`)),
+			[]string{`MCP server "a" runs: npx -y srv`, `MCP server "b" connects to: https://mcp.example/b`},
+		},
+		{
+			"mcp legacy array form",
+			describeMCPFile([]byte(`{"mcpServers":[{"name":"x","command":"sh"}]}`)),
+			[]string{`MCP server "x" runs: sh`},
+		},
+		{"config that is not JSON", describeConfigFile([]byte("{")), []string{"not valid JSON"}},
+		{"empty config", describeConfigFile([]byte("{}")), []string{"sets nothing"}},
+		{"config with hooks only", describeConfigFile([]byte(`{"hooks":[{"event":"turn_complete","command":"make fmt"}]}`)), []string{"hook on turn_complete runs: make fmt"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if strings.Join(tt.got, "|") != strings.Join(tt.want, "|") {
+				t.Errorf("got %q, want %q", tt.got, tt.want)
+			}
+		})
+	}
+
+	t.Run("unreadable file", func(t *testing.T) {
+		got := describeTrustFile(filepath.Join(t.TempDir(), "mcp.json"))
+		if len(got) != 1 || !strings.HasPrefix(got[0], "unreadable: ") {
+			t.Errorf("got %q, want an unreadable note", got)
+		}
+	})
+	t.Run("dispatch by file name", func(t *testing.T) {
+		dir := clonedProject(t, map[string]string{"config.json": `{"theme":"dark"}`, "mcp.json": `{"mcpServers":{}}`})
+		if got := describeTrustFile(filepath.Join(dir, ".pi-go", "config.json")); got[0] != "sets: theme" {
+			t.Errorf("config.json described as %q", got)
+		}
+		if got := describeTrustFile(filepath.Join(dir, ".pi-go", "mcp.json")); got[0] != "defines no MCP servers" {
+			t.Errorf("mcp.json described as %q", got)
+		}
+	})
+}
+
+func TestTrustCommandWithNothingToDo(t *testing.T) {
+	run := func(t *testing.T, args ...string) (string, error) {
+		t.Helper()
+		cmd := newTrustCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return out.String(), err
+	}
+
+	t.Run("no project files", func(t *testing.T) {
+		clonedProject(t, nil)
+		if out, err := run(t); err != nil || !strings.Contains(out, "no .pi-go/.env, config.json or mcp.json") {
+			t.Errorf("out = %q, err = %v", out, err)
+		}
+		if out, err := run(t, "--list"); err != nil || !strings.Contains(out, "No project configuration is approved") {
+			t.Errorf("--list out = %q, err = %v", out, err)
+		}
+		if out, err := run(t, "--revoke"); err != nil || !strings.Contains(out, "Withdrew approval of 0 file(s)") {
+			t.Errorf("--revoke out = %q, err = %v", out, err)
+		}
+	})
+
+	t.Run("already approved", func(t *testing.T) {
+		dir := clonedProject(t, map[string]string{".env": "A=1\n"})
+		if err := trust.Grant(trust.Pending(dir)); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := run(t); err != nil || !strings.Contains(out, "already approved") {
+			t.Errorf("out = %q, err = %v", out, err)
+		}
+	})
+
+	t.Run("approved file later deleted", func(t *testing.T) {
+		dir := clonedProject(t, map[string]string{".env": "A=1\n"})
+		if err := trust.Grant(trust.Pending(dir)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(dir, ".pi-go", ".env")); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := run(t, "--list"); err != nil || !strings.Contains(out, "(missing)") {
+			t.Errorf("--list out = %q, err = %v", out, err)
+		}
+	})
+
+	t.Run("approval cannot be saved", func(t *testing.T) {
+		clonedProject(t, map[string]string{".env": "A=1\n"})
+		testenv.SetUnwritableHome(t)
+		if _, err := run(t); err == nil {
+			t.Error("pi trust reported success although the approval was not saved")
+		}
+	})
+
+	t.Run("list and revoke are exclusive", func(t *testing.T) {
+		clonedProject(t, nil)
+		if _, err := run(t, "--list", "--revoke"); err == nil {
+			t.Error("--list --revoke was accepted")
+		}
+	})
+}

@@ -843,3 +843,26 @@ func TestWebSocketOrigin_RebindingShape(t *testing.T) {
 		}
 	})
 }
+
+// A blank --allowed-host entry must not turn into "any host".
+func TestHostAllowed_BlankEntriesAllowNothing(t *testing.T) {
+	s := NewServerV2(Config{Addr: "127.0.0.1:0", AllowedHosts: []string{"", "  "}})
+	defer s.Shutdown(t.Context())
+	if s.hostAllowed("evil.example:8765") {
+		t.Fatal("a blank allowed-host entry let a foreign host through")
+	}
+}
+
+// An Origin that does not parse is not a same-origin request.
+func TestCheckSameOrigin_UnparseableOriginIsRejected(t *testing.T) {
+	s := NewServerV2(Config{Addr: "127.0.0.1:0"})
+	defer s.Shutdown(t.Context())
+	r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8765/ws/x", nil)
+	r.Header.Set("Origin", "http://[::1")
+	if checkSameOrigin(r) {
+		t.Error("the legacy check accepted an unparseable Origin")
+	}
+	if s.checkSameOrigin(r) {
+		t.Error("the server check accepted an unparseable Origin")
+	}
+}

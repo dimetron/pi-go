@@ -700,3 +700,75 @@ func TestDownloadToCache_ProductionClientRefusesLoopbackAtDial(t *testing.T) {
 		t.Fatalf("want a dial rejection, got: %v", err)
 	}
 }
+
+func TestImageDialControl_MalformedAddresses(t *testing.T) {
+	ctl := imageDialControl(nil)
+	if err := ctl("tcp", "no-port-here", nil); err == nil {
+		t.Error("an address without a port must be refused")
+	}
+	// A hostname reaching Control means resolution was skipped; the check cannot
+	// judge it, so it fails closed rather than passing it through.
+	if err := ctl("tcp", "example.com:443", nil); err == nil || !strings.Contains(err.Error(), "not an IP") {
+		t.Errorf("a non-IP dial target must be refused, got %v", err)
+	}
+}
+
+func TestProxyDialAddrs(t *testing.T) {
+	lookup := func(host string) ([]net.IP, error) {
+		if host == "nx.invalid" {
+			return nil, net.UnknownNetworkError("no such host")
+		}
+		return []net.IP{net.ParseIP("10.1.1.1"), net.ParseIP("fd00::1")}, nil
+	}
+	mk := func(raw string) *url.URL { u, _ := url.Parse(raw); return u }
+
+	if got := proxyDialAddrs(nil, lookup); len(got) != 0 {
+		t.Errorf("no proxy: %v", got)
+	}
+	got := proxyDialAddrs(mk("http://proxy.corp:3128"), lookup)
+	if !got["10.1.1.1:3128"] || !got["[fd00::1]:3128"] || len(got) != 2 {
+		t.Errorf("explicit port: %v", got)
+	}
+	if got := proxyDialAddrs(mk("http://proxy.corp"), lookup); !got["10.1.1.1:80"] {
+		t.Errorf("http default port: %v", got)
+	}
+	if got := proxyDialAddrs(mk("https://proxy.corp"), lookup); !got["10.1.1.1:443"] {
+		t.Errorf("https default port: %v", got)
+	}
+	if got := proxyDialAddrs(mk("http://nx.invalid:8080"), lookup); len(got) != 0 {
+		t.Errorf("unresolvable proxy must stay blocked: %v", got)
+	}
+	// The exemption is exact: the proxy's address passes, a neighbor does not.
+	ctl := imageDialControl(proxyDialAddrs(mk("http://proxy.corp:3128"), lookup))
+	if err := ctl("tcp", "10.1.1.1:3128", nil); err != nil {
+		t.Errorf("proxy address refused: %v", err)
+	}
+	if err := ctl("tcp", "10.1.1.1:22", nil); err == nil {
+		t.Error("another port on the proxy host must stay blocked")
+	}
+}
+
+func TestNewImageHTTPClient_Override(t *testing.T) {
+	custom := func(*http.Request, []*http.Request) error { return nil }
+	own := &http.Client{CheckRedirect: custom}
+	withFetchClient(t, own)
+	if got := newImageHTTPClient(); got != own {
+		t.Error("an override that brings its own CheckRedirect must be used as is")
+	}
+
+	plain := &http.Client{}
+	withFetchClient(t, plain)
+	got := newImageHTTPClient()
+	if got == plain || got.CheckRedirect == nil {
+		t.Error("an override without CheckRedirect must get the redirect guard on a copy")
+	}
+	if plain.CheckRedirect != nil {
+		t.Error("the caller's client was mutated")
+	}
+
+	withFetchClient(t, nil)
+	prod := newImageHTTPClient()
+	if prod.CheckRedirect == nil || prod.Transport == nil {
+		t.Error("the production client needs the redirect guard and the dial-guarded transport")
+	}
+}

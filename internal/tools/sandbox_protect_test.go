@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // protectedFixture builds a stand-in for ~/.pi-go: an extra dir holding secrets
@@ -244,5 +245,96 @@ func TestMatchProtected(t *testing.T) {
 		if got := matchProtected(pats(c.pat), c.path); got != c.want {
 			t.Errorf("matchProtected(%q, %q) = %v, want %v", c.pat, c.path, got, c.want)
 		}
+	}
+}
+
+func TestWithProtected_IgnoresEmptyPatterns(t *testing.T) {
+	var c extraDirConfig
+	WithProtected("", "/", " ", "a/b/")(&c)
+	// "" and "/" name the extra dir itself and would protect everything if kept.
+	if len(c.protected) != 2 { // " " is a literal name, "a/b" the other
+		t.Fatalf("patterns = %v", c.protected)
+	}
+	if matchProtected(c.protected, "ordinary.txt") {
+		t.Error("an empty pattern must not match everything")
+	}
+}
+
+func TestSandboxProtected_SymlinkEdgeCases(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	sb, _, home := protectedFixture(t)
+	link := func(name, target string) {
+		t.Helper()
+		if err := os.Symlink(target, filepath.Join(home, "memory", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link("loopa", "loopb")
+	link("loopb", "loopa")
+	link("abs", filepath.Join(home, ".env"))
+	link("up", "../../../..")
+
+	// A link cycle must terminate, and still be refused (by the OS, not by a hang).
+	done := make(chan error, 1)
+	go func() { _, err := sb.ReadFile(filepath.Join(home, "memory", "loopa")); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("reading a symlink cycle succeeded")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("canonicalising a symlink cycle did not terminate")
+	}
+
+	// An absolute target to a protected file is refused by os.Root, never served.
+	if b, err := sb.ReadFile(filepath.Join(home, "memory", "abs")); err == nil {
+		t.Errorf("absolute symlink to .env was read: %q", b)
+	}
+	// A target that climbs out of the extra dir is refused too.
+	if _, err := sb.ReadFile(filepath.Join(home, "memory", "up", "etc", "hosts")); err == nil {
+		t.Error("a link climbing out of the extra dir was followed")
+	}
+}
+
+// Protection is per extra dir: an unprotected one beside a protected one stays
+// open, and a path in the primary root is not judged by the other dir's patterns.
+func TestSandboxProtected_PerDirScope(t *testing.T) {
+	root := t.TempDir()
+	open := t.TempDir()
+	guarded := t.TempDir()
+	for _, p := range []string{filepath.Join(root, "a.txt"), filepath.Join(open, ".env"), filepath.Join(guarded, ".env")} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sb := testSandbox(t, root)
+	if err := sb.AddExtraDir(open); err != nil {
+		t.Fatal(err)
+	}
+	if err := sb.AddExtraDir(guarded, WithProtected(".env")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sb.ReadFile("a.txt"); err != nil {
+		t.Errorf("primary-root file refused: %v", err)
+	}
+	if _, err := sb.ReadFile(filepath.Join(open, ".env")); err != nil {
+		t.Errorf("unprotected extra dir refused: %v", err)
+	}
+	if _, err := sb.ReadFile(filepath.Join(guarded, ".env")); err == nil {
+		t.Error("protected extra dir served .env")
+	}
+}
+
+func TestExtraDirOf_UnknownRoot(t *testing.T) {
+	sb := testSandbox(t, t.TempDir())
+	other, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if got := sb.extraDirOf(other); got != "" {
+		t.Errorf("extraDirOf(unregistered root) = %q, want empty", got)
 	}
 }

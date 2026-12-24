@@ -314,12 +314,9 @@ func grepFileSandbox(sb *Sandbox, re *regexp.Regexp, path string) []GrepMatch {
 	return matches
 }
 
-// grepWithRG runs ripgrep (rg) and parses its output into GrepOutput.
-// Returns an error if rg fails or parsing fails.
-// Note: Uses --no-ignore to explicitly search .pi-go, .cursor, .claude directories.
-func grepWithRG(sb *Sandbox, input GrepInput, searchPath string) (GrepOutput, error) {
-	ctx := context.Background()
-
+// rgArgs builds the ripgrep command line. It is separate from grepWithRG so the
+// injection-sensitive part can be tested without a ripgrep binary.
+func rgArgs(input GrepInput, searchPath string) []string {
 	args := []string{
 		"--no-heading",    // Show file:line:content format
 		"--with-filename", // Always show filename
@@ -344,6 +341,17 @@ func grepWithRG(sb *Sandbox, input GrepInput, searchPath string) (GrepOutput, er
 	// through -e and the path after "--". --no-config ignores RIPGREP_CONFIG_PATH.
 	// --follow is deliberately absent: rg must not chase links inside the tree.
 	args = append(args, "--no-config", "-e", input.Pattern, "--", searchPath)
+
+	return args
+}
+
+// grepWithRG runs ripgrep (rg) and parses its output into GrepOutput.
+// Returns an error if rg fails or parsing fails.
+// Note: Uses --no-ignore to explicitly search .pi-go, .cursor, .claude directories.
+func grepWithRG(sb *Sandbox, input GrepInput, searchPath string) (GrepOutput, error) {
+	ctx := context.Background()
+
+	args := rgArgs(input, searchPath)
 
 	cmd := exec.CommandContext(ctx, "rg", args...)
 	cmd.Dir = sb.Dir()

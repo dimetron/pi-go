@@ -89,12 +89,10 @@ func EnsureProjectTrust(in io.Reader, out io.Writer, interactive bool, args []st
 			// The approval could not be saved, so honor it for this run
 			// rather than silently behaving as if the user had said no.
 			fmt.Fprintf(out, "pi: could not save the approval (%v); applying for this run only.\n", err)
-			_ = trust.GrantSession(pending)
+			trust.GrantSession(pending)
 		}
 	case "o", "once":
-		if err := trust.GrantSession(pending); err != nil {
-			fmt.Fprintf(out, "pi: %v; project configuration ignored.\n", err)
-		}
+		trust.GrantSession(pending)
 	default:
 		fmt.Fprintln(out, "pi: project configuration ignored for this run.")
 	}
