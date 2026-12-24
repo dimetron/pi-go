@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -33,7 +34,7 @@ func TestLSPTools_Count(t *testing.T) {
 	mgr := lsp.NewManager(nil)
 	defer mgr.Shutdown()
 
-	tools, err := LSPToolsFor(mgr, LSPFull)
+	tools, err := LSPToolsFor(mgr, nil, LSPFull)
 	if err != nil {
 		t.Fatalf("LSPToolsFor(full): %v", err)
 	}
@@ -66,33 +67,35 @@ func TestLSPTools_Count(t *testing.T) {
 }
 
 func TestLSPDiagnostics_NoServer(t *testing.T) {
+	sb := lspTestSandbox(t, "test.go", "test.py", "test.rs", "test.ts", "test.txt")
 	// Manager with all languages disabled — no server for any file.
 	mgr := lsp.NewManager(&lsp.ManagerConfig{
 		Disabled: allLanguages(),
 	})
 	defer mgr.Shutdown()
 
-	input := LSPFileInput{File: "/tmp/test.go"}
-	output, err := lspDiagnosticsHandler(nil, mgr, input)
+	input := LSPFileInput{File: "test.go"}
+	output, err := lspDiagnosticsHandler(nil, mgr, sb, input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if output.Error == "" {
 		t.Fatal("expected error message for unsupported file type")
 	}
-	if output.File != "/tmp/test.go" {
-		t.Errorf("expected file /tmp/test.go, got %s", output.File)
+	if output.File != "test.go" {
+		t.Errorf("expected file test.go, got %s", output.File)
 	}
 }
 
 func TestLSPDefinition_NoServer(t *testing.T) {
+	sb := lspTestSandbox(t, "test.go", "test.py", "test.rs", "test.ts", "test.txt")
 	mgr := lsp.NewManager(&lsp.ManagerConfig{
 		Disabled: allLanguages(),
 	})
 	defer mgr.Shutdown()
 
-	input := LSPPositionInput{File: "/tmp/test.go", Line: 10, Column: 5}
-	output, err := lspDefinitionHandler(nil, mgr, input)
+	input := LSPPositionInput{File: "test.go", Line: 10, Column: 5}
+	output, err := lspDefinitionHandler(nil, mgr, sb, input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -102,13 +105,14 @@ func TestLSPDefinition_NoServer(t *testing.T) {
 }
 
 func TestLSPReferences_NoServer(t *testing.T) {
+	sb := lspTestSandbox(t, "test.go", "test.py", "test.rs", "test.ts", "test.txt")
 	mgr := lsp.NewManager(&lsp.ManagerConfig{
 		Disabled: allLanguages(),
 	})
 	defer mgr.Shutdown()
 
-	input := LSPPositionInput{File: "/tmp/test.py", Line: 1, Column: 0}
-	output, err := lspReferencesHandler(nil, mgr, input)
+	input := LSPPositionInput{File: "test.py", Line: 1, Column: 0}
+	output, err := lspReferencesHandler(nil, mgr, sb, input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -118,13 +122,14 @@ func TestLSPReferences_NoServer(t *testing.T) {
 }
 
 func TestLSPHover_NoServer(t *testing.T) {
+	sb := lspTestSandbox(t, "test.go", "test.py", "test.rs", "test.ts", "test.txt")
 	mgr := lsp.NewManager(&lsp.ManagerConfig{
 		Disabled: allLanguages(),
 	})
 	defer mgr.Shutdown()
 
-	input := LSPPositionInput{File: "/tmp/test.rs", Line: 0, Column: 0}
-	output, err := lspHoverHandler(nil, mgr, input)
+	input := LSPPositionInput{File: "test.rs", Line: 0, Column: 0}
+	output, err := lspHoverHandler(nil, mgr, sb, input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -134,13 +139,14 @@ func TestLSPHover_NoServer(t *testing.T) {
 }
 
 func TestLSPSymbols_NoServer(t *testing.T) {
+	sb := lspTestSandbox(t, "test.go", "test.py", "test.rs", "test.ts", "test.txt")
 	mgr := lsp.NewManager(&lsp.ManagerConfig{
 		Disabled: allLanguages(),
 	})
 	defer mgr.Shutdown()
 
-	input := LSPFileInput{File: "/tmp/test.ts"}
-	output, err := lspSymbolsHandler(nil, mgr, input)
+	input := LSPFileInput{File: "test.ts"}
+	output, err := lspSymbolsHandler(nil, mgr, sb, input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -150,11 +156,12 @@ func TestLSPSymbols_NoServer(t *testing.T) {
 }
 
 func TestLSPTools_UnknownFileType(t *testing.T) {
+	sb := lspTestSandbox(t, "test.go", "test.py", "test.rs", "test.ts", "test.txt")
 	mgr := lsp.NewManager(nil)
 	defer mgr.Shutdown()
 
-	input := LSPFileInput{File: "/tmp/test.txt"}
-	output, err := lspDiagnosticsHandler(nil, mgr, input)
+	input := LSPFileInput{File: "test.txt"}
+	output, err := lspDiagnosticsHandler(nil, mgr, sb, input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -495,25 +502,26 @@ func TestFormatDiagnosticsForDisplay_ZeroSeverity(t *testing.T) {
 }
 
 func TestLSPCodeAction_NoServer(t *testing.T) {
+	sb := lspTestSandbox(t, "test.go", "test.py", "test.rs", "test.ts", "test.txt")
 	mgr := lsp.NewManager(&lsp.ManagerConfig{
 		Disabled: allLanguages(),
 	})
 	defer mgr.Shutdown()
 
 	input := LSPCodeActionInput{
-		File:      "/tmp/test.go",
+		File:      "test.go",
 		StartLine: 10, StartCol: 0,
 		EndLine: 20, EndCol: 10,
 	}
-	output, err := lspCodeActionHandler(nil, mgr, input)
+	output, err := lspCodeActionHandler(nil, mgr, sb, input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if output.Error == "" {
 		t.Fatal("expected error for no server")
 	}
-	if output.File != "/tmp/test.go" {
-		t.Errorf("File = %q, want '/tmp/test.go'", output.File)
+	if output.File != "test.go" {
+		t.Errorf("File = %q, want 'test.go'", output.File)
 	}
 }
 
@@ -562,7 +570,7 @@ func TestLSPWorkspaceSymbol_NoServerAvailable(t *testing.T) {
 	defer mgr.Shutdown()
 
 	input := LSPWorkspaceSymbolInput{Query: "main"}
-	output, err := lspWorkspaceSymbolHandler(nil, mgr, input)
+	output, err := lspWorkspaceSymbolHandler(nil, mgr, nil, input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -628,4 +636,18 @@ func TestLSPCodeActionOutput(t *testing.T) {
 	if !output.Actions[0].IsPreferred {
 		t.Error("IsPreferred should be true")
 	}
+}
+
+// lspTestSandbox returns a sandbox over a temp dir holding empty files with the
+// given names, so a handler test reaches the language-server lookup instead of
+// being turned away at the sandbox.
+func lspTestSandbox(t *testing.T, names ...string) *Sandbox {
+	t.Helper()
+	dir := t.TempDir()
+	for _, n := range names {
+		if err := os.WriteFile(filepath.Join(dir, n), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return testSandbox(t, dir)
 }

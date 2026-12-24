@@ -22,6 +22,7 @@ import (
 var (
 	flagServeAddr           string
 	flagServeProject        string
+	flagServeAllowedHosts   []string
 	flagServePairingTimeout time.Duration
 	flagServeModel          string
 	flagServeURL            string
@@ -43,6 +44,7 @@ Each browser tab gets its own isolated agent session.`,
 
 	cmd.Flags().StringVar(&flagServeAddr, "addr", webserver.DefaultAddr, "Listen address for the web server")
 	cmd.Flags().StringVar(&flagServeProject, "project", "", "Default project path (default: current directory)")
+	cmd.Flags().StringArrayVar(&flagServeAllowedHosts, "allowed-host", nil, "Extra host name the server answers to, e.g. a reverse proxy's name or mymac.local (repeatable). A bare name matches any port; name:port matches only that port. IP addresses and localhost are always accepted")
 	cmd.Flags().DurationVar(&flagServePairingTimeout, "pairing-timeout", 5*time.Minute, "Pairing code expiry time")
 	cmd.Flags().StringVar(&flagServeModel, "model", "", "LLM model to use for the web terminal (e.g. claude-sonnet-4-6, gpt-4o, gemini-2.5-pro)")
 	cmd.Flags().StringVar(&flagServeURL, "url", "", "LLM API base URL to use for the web terminal")
@@ -65,7 +67,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 
 	// Open serve.log for streaming structured logs.
-	logFile, err := os.OpenFile("serve.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	// 0600: the log names the project, remote addresses and pairing activity.
+	logFile, err := os.OpenFile("serve.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("opening serve.log: %w", err)
 	}
@@ -85,6 +88,12 @@ func runServe(cmd *cobra.Command, args []string) error {
 		Headers:        flagServeHeaders,
 		Insecure:       flagServeInsecure,
 		Logger:         logger,
+		AllowedHosts:   flagServeAllowedHosts,
+		// A replacement code is shown here and nowhere else: it is not sent
+		// to the browser and not written to serve.log.
+		OnPairCode: func(code string) {
+			fmt.Fprintf(os.Stdout, "New pair code: %s\n", code)
+		},
 	}
 
 	server := webserver.NewServerV2(cfg)

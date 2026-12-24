@@ -374,7 +374,7 @@ func setupPalace(o options, cfg config.Config, worker *memory.Worker) ([]adktool
 // every call they enable fails — the model would pay tokens for capability it
 // cannot use. So gate on a server existing, then advertise only as much surface
 // as the mode asks for.
-func setupLSP(mode LSPMode) (*lsp.Manager, []adktool.Tool, error) {
+func setupLSP(mode LSPMode, sb *tools.Sandbox) (*lsp.Manager, []adktool.Tool, error) {
 	mgr := lsp.NewManager(nil)
 	if mode == LSPOff || !mgr.AnyAvailable() {
 		return mgr, nil, nil
@@ -383,7 +383,7 @@ func setupLSP(mode LSPMode) (*lsp.Manager, []adktool.Tool, error) {
 	if !ok {
 		slog.Warn("piagent: unknown LSP mode, using minimal", "mode", string(mode))
 	}
-	lspTools, err := tools.LSPToolsFor(mgr, parsed)
+	lspTools, err := tools.LSPToolsFor(mgr, sb, parsed)
 	if err != nil {
 		mgr.Shutdown()
 		return nil, nil, fmt.Errorf("creating LSP tools: %w", err)

@@ -175,7 +175,7 @@ test-gateway-routes: build
 # Same gate CI runs, so a red build reproduces here.
 vulncheck:
 	go install golang.org/x/vuln/cmd/govulncheck@latest
-	govulncheck -format json ./... | go run ./hack/vulngate
+	go run ./hack/vulngate ./...
 
 check-cve:
 	go mod tidy -v

@@ -131,7 +131,8 @@
                 return r.json();
             })
             .then(data => {
-                // The unauthenticated response carries only the public code.
+                // The unauthenticated response carries no code and no token ({status}); the
+                // operator reads the code off their terminal.
                 codeInput.value = '';
                 setSubmitting(false);
 

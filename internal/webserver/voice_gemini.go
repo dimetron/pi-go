@@ -326,5 +326,5 @@ func (s *ServerV2) voiceOriginOK(r *http.Request) bool {
 	if s.cfg.Insecure {
 		return true
 	}
-	return checkSameOrigin(r)
+	return s.checkSameOrigin(r)
 }

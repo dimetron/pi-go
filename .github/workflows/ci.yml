@@ -75,7 +75,7 @@ jobs:
       # check nobody reads. Unfixed findings are printed, so a fix appearing
       # later turns one into a build failure exactly when someone should look.
       - name: govulncheck
-        run: govulncheck -format json ./... | go run ./hack/vulngate
+        run: go run ./hack/vulngate ./...
 
   test:
     name: Test

@@ -62,6 +62,8 @@ type Sandbox struct {
 	worktreeDir string // absolute path of worktree (if subagent context)
 	extraRoots  []*os.Root
 	extraDirs   []string // absolute paths of extra allowed directories
+	// extraProtected[i] holds the protected path patterns of extraDirs[i].
+	extraProtected [][][]string
 
 	// Parsed .gitignore patterns, memoized across tool calls. A Sandbox lives
 	// for the whole session, and collecting these costs a full tree walk, so
@@ -99,8 +101,9 @@ func NewSandbox(dir string, worktreeDir ...string) (*Sandbox, error) {
 }
 
 // AddExtraDir registers an additional directory that the sandbox can access.
-// Paths under this directory are resolved using a separate os.Root.
-func (s *Sandbox) AddExtraDir(dir string) error {
+// Paths under this directory are resolved using a separate os.Root. Options
+// such as WithProtected carve paths back out of it.
+func (s *Sandbox) AddExtraDir(dir string, opts ...ExtraDirOption) error {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return fmt.Errorf("resolving extra dir: %w", err)
@@ -113,8 +116,13 @@ func (s *Sandbox) AddExtraDir(dir string) error {
 	if err != nil {
 		return fmt.Errorf("opening extra root %s: %w", abs, err)
 	}
+	var cfg extraDirConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
 	s.extraRoots = append(s.extraRoots, root)
 	s.extraDirs = append(s.extraDirs, abs)
+	s.extraProtected = append(s.extraProtected, cfg.protected)
 	return nil
 }
 
@@ -123,6 +131,7 @@ func (s *Sandbox) AddExtraDir(dir string) error {
 // Returns nil, "" if no match.
 func (s *Sandbox) matchExtraRoot(absPath string) (*os.Root, string) {
 	for i, dir := range s.extraDirs {
+		absPath = filepath.Clean(absPath)
 		if absPath == dir || strings.HasPrefix(absPath, dir+string(filepath.Separator)) {
 			rel, err := filepath.Rel(dir, absPath)
 			if err != nil {
@@ -132,6 +141,16 @@ func (s *Sandbox) matchExtraRoot(absPath string) (*os.Root, string) {
 		}
 	}
 	return nil, ""
+}
+
+// extraDirOf returns the directory an extra root was opened on.
+func (s *Sandbox) extraDirOf(root *os.Root) string {
+	for i, r := range s.extraRoots {
+		if r == root {
+			return s.extraDirs[i]
+		}
+	}
+	return ""
 }
 
 // Close releases the underlying os.Root file descriptor.
@@ -267,12 +286,18 @@ func (s *Sandbox) resolveToRoot(name string) (*os.Root, string, error) {
 	// Check extra roots for absolute paths.
 	if filepath.IsAbs(name) {
 		if root, rel := s.matchExtraRoot(name); root != nil {
+			if err := s.checkProtected(name, root, s.extraDirOf(root), rel); err != nil {
+				return nil, "", err
+			}
 			return root, rel, nil
 		}
 	}
 	// Fall back to the primary sandbox root.
 	rel, err := s.Resolve(name)
 	if err != nil {
+		return nil, "", err
+	}
+	if err := s.checkProtected(name, s.root, s.dir, rel); err != nil {
 		return nil, "", err
 	}
 	return s.root, rel, nil

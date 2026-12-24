@@ -31,6 +31,16 @@ type Config struct {
 	Headers        []string
 	Insecure       bool
 	Logger         *slog.Logger // if nil, a no-op logger is used
+
+	// AllowedHosts are extra names the server answers to, beyond IP literals
+	// and localhost: a reverse proxy's public name, an mDNS or tailnet name.
+	// See hostAllowed for why a name has to be listed.
+	AllowedHosts []string
+
+	// OnPairCode is called with each pair code minted after the bootstrap one.
+	// The code is the operator's secret and is never sent to an HTTP caller, so
+	// this is how a replacement reaches the operator's terminal. It may be nil.
+	OnPairCode func(code string)
 }
 
 // DefaultAddr is the listen address used when Config.Addr is empty. It binds
@@ -139,7 +149,10 @@ func (s *Server) handleCreatePair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := PairResponse{Code: code}
+	// The code is not returned: whoever holds it can pair, and this caller is
+	// unauthenticated. See ServerV2.handleCreatePair.
+	_ = code
+	resp := PairResponse{Status: PairStatusPending}
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(resp); err != nil {

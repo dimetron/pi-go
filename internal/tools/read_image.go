@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"google.golang.org/adk/v2/agent"
@@ -269,10 +270,7 @@ func downloadToCache(sb *Sandbox, rawURL, cachePath string) error {
 	req.Header.Set("User-Agent", readImageUserAgent)
 	req.Header.Set("Accept", "image/png, image/jpeg, image/gif, image/webp, image/*;q=0.8, */*;q=0.1")
 
-	client := fetchClientOverride
-	if client == nil {
-		client = &http.Client{Timeout: imageFetchTimeout}
-	}
+	client := newImageHTTPClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("http get: %w", err)
@@ -393,5 +391,115 @@ func rejectPrivateIP(ip net.IP) error {
 	if ip.IsInterfaceLocalMulticast() {
 		return errors.New("interface-local multicast address")
 	}
+	for _, n := range blockedImageNets {
+		if n.Contains(ip) {
+			return fmt.Errorf("reserved address (%s)", n)
+		}
+	}
 	return nil
+}
+
+// blockedImageNets are ranges net.IP's predicates do not cover but that reach
+// internal hosts: CGNAT (used by cloud and VPN overlays), the whole 0.0.0.0/8
+// "this network" block (Linux routes 0.x.y.z to the local host), and the NAT64
+// prefix, which embeds an IPv4 address that a translator would then connect to.
+var blockedImageNets = func() []*net.IPNet {
+	var nets []*net.IPNet
+	for _, c := range []string{"100.64.0.0/10", "0.0.0.0/8", "64:ff9b::/96"} {
+		_, n, err := net.ParseCIDR(c)
+		if err != nil {
+			panic(err)
+		}
+		nets = append(nets, n)
+	}
+	return nets
+}()
+
+// imageMaxRedirects bounds the redirect chain read_image will follow.
+const imageMaxRedirects = 5
+
+// checkImageRedirect validates one redirect hop. Without it the client follows
+// a 3xx anywhere, so an allowed public host could bounce the request to
+// https://10.0.0.1/ or a metadata endpoint after the original URL passed.
+func checkImageRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= imageMaxRedirects {
+		return fmt.Errorf("stopped after %d redirects", imageMaxRedirects)
+	}
+	if !allowedImageSchemes[strings.ToLower(req.URL.Scheme)] {
+		return fmt.Errorf("redirect to scheme %q not allowed (only https)", req.URL.Scheme)
+	}
+	if err := rejectPrivateHost(req.URL.Hostname()); err != nil {
+		return fmt.Errorf("redirect rejected: %w", err)
+	}
+	return nil
+}
+
+// imageDialControl is net.Dialer.Control: it runs on the IP the dialer is about
+// to connect to, after name resolution. Checking only the pre-flight lookup
+// leaves a DNS-rebinding window (the resolver may answer differently the second
+// time), so the address actually dialed is checked here.
+func imageDialControl(proxyAddrs map[string]bool) func(network, address string, _ syscall.RawConn) error {
+	return func(network, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return fmt.Errorf("dial %s: %w", address, err)
+		}
+		ip := net.ParseIP(host)
+		if ip == nil {
+			return fmt.Errorf("dial %s: not an IP address", address)
+		}
+		if proxyAddrs[address] {
+			return nil
+		}
+		if err := rejectPrivateIP(ip); err != nil && !isAllowedPrivateHost(ip) {
+			return fmt.Errorf("dial %s rejected: %w", address, err)
+		}
+		return nil
+	}
+}
+
+// newImageHTTPClient builds the client used to download images. Production gets
+// the connect-time guard; tests may substitute fetchClientOverride (to trust an
+// httptest certificate), which still gets the per-hop redirect check.
+func newImageHTTPClient() *http.Client {
+	if c := fetchClientOverride; c != nil {
+		if c.CheckRedirect != nil {
+			return c
+		}
+		cp := *c
+		cp.CheckRedirect = checkImageRedirect
+		return &cp
+	}
+
+	// A configured proxy is dialed by address and resolves the target itself, so
+	// the connect-time check cannot judge the real destination; the pre-flight
+	// and per-hop host checks still apply. Exempt only the proxy's own address.
+	proxyAddrs := map[string]bool{}
+	probe := &http.Request{URL: &url.URL{Scheme: "https", Host: "example.com"}}
+	if pu, err := http.ProxyFromEnvironment(probe); err == nil && pu != nil {
+		h, p := pu.Hostname(), pu.Port()
+		if p == "" {
+			p = "80"
+			if pu.Scheme == "https" {
+				p = "443"
+			}
+		}
+		{
+			if ips, err := net.LookupIP(h); err == nil {
+				for _, ip := range ips {
+					proxyAddrs[net.JoinHostPort(ip.String(), p)] = true
+				}
+			}
+		}
+	}
+
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second, Control: imageDialControl(proxyAddrs)}
+	// A fresh Transport when something has replaced the default with another
+	// type: the dial check is the point, so it must not be skipped for that.
+	tr := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	if def, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr = def.Clone()
+	}
+	tr.DialContext = dialer.DialContext
+	return &http.Client{Timeout: imageFetchTimeout, Transport: tr, CheckRedirect: checkImageRedirect}
 }

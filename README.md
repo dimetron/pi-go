@@ -573,6 +573,28 @@ Pi reads configuration from `~/.pi-go/config.json` (global) and `.pi-go/config.j
 - **Themes** — Terminal color schemes via `theme` config field
 - **Base URLs** — Per-provider endpoints via the `baseURLs` field
 
+### Project configuration needs your approval
+
+A project's `.pi-go/.env`, `.pi-go/config.json` and `.pi-go/mcp.json` can run
+commands (hooks, stdio MCP servers) and decide where your API keys are sent
+(base URLs, environment). They arrive with a cloned repository, so pi applies
+them only after you approve them:
+
+```bash
+pi trust            # show what this project's files would do, and approve them
+pi trust --list     # everything you have approved, and whether it changed since
+pi trust --revoke   # withdraw approval for this project
+```
+
+Started in a terminal, pi asks on first use: `y` remembers the answer, `o`
+applies the files for this run only, anything else ignores them. Approval is
+tied to each file's content, so pi asks again when a file changes. Without a
+terminal (print/JSON mode, an editor integration, a subagent) unapproved files
+are skipped and a notice on stderr says so.
+
+For containers and CI, where the working tree is your own deployment, set
+`PI_TRUST_PROJECT=1`. Your own `~/.pi-go` files are never gated.
+
 ### Provider base URLs
 
 Self-hosted or LAN endpoints can be declared in config instead of exported in every shell:

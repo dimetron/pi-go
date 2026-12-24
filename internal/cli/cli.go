@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"net"
 	"net/http"
 	_ "net/http/pprof" // registers pprof HTTP handlers on /debug/pprof
 	"os"
@@ -43,6 +44,7 @@ import (
 	pisession "github.com/dimetron/pi-go/internal/session"
 	"github.com/dimetron/pi-go/internal/subagent"
 	"github.com/dimetron/pi-go/internal/tools"
+	"github.com/dimetron/pi-go/internal/trust"
 	"github.com/dimetron/pi-go/internal/tui"
 
 	"github.com/spf13/cobra"
@@ -76,6 +78,7 @@ var (
 	flagWebSearch    bool
 	flagLSP          string
 	flagSystem       string
+	flagTools        string
 	flagPprof        string
 	flagPprofPort    string
 	flagMetrics      bool
@@ -233,6 +236,7 @@ Set a default in ~/.pi-go/config.json so --model is only needed to deviate;
 	cmd.Flags().BoolVar(&flagSlow, "slow", false, "Use the slow role (powerful model)")
 	cmd.Flags().BoolVar(&flagPlan, "plan", false, "Use the plan role (planning model)")
 	cmd.Flags().StringVar(&flagSystem, "system", "", "System instruction (overrides default)")
+	cmd.Flags().StringVar(&flagTools, "tools", "", "Comma-separated allow-list of tools for print/json runs (e.g. \"read,grep,find\"; \"none\" for no tools). A trailing * matches a prefix. Subagents are started with the list from their agent definition")
 	cmd.Flags().StringArrayVar(&flagHeaders, "header", nil, "Extra HTTP header for LLM requests (key=value, repeatable)")
 	// Allow bare --header so a following flag is not consumed as a header value.
 	if f := cmd.Flags().Lookup("header"); f != nil {
@@ -248,7 +252,7 @@ Set a default in ~/.pi-go/config.json so --model is only needed to deviate;
 	// subcommand must accept these too. As local flags they were rejected with
 	// "unknown flag: --pprof" the moment a subcommand was used.
 	cmd.PersistentFlags().StringVar(&flagPprof, "pprof", "", "Enable pprof profiling (serves /debug/pprof; any non-empty value enables it)")
-	cmd.PersistentFlags().StringVar(&flagPprofPort, "pprof-port", "6060", "Port for the pprof HTTP server")
+	cmd.PersistentFlags().StringVar(&flagPprofPort, "pprof-port", "6060", "Port for the pprof HTTP server, on loopback. Give host:port (e.g. 0.0.0.0:6060) to listen elsewhere; pprof is unauthenticated and exposes the command line and heap")
 	// A separate flag and server from --pprof on purpose: pprof is a profiling
 	// tool a user turns on for one debugging session, while rate-limit metrics
 	// are an ops signal someone may want scraped continuously. Tying it to
@@ -258,7 +262,7 @@ Set a default in ~/.pi-go/config.json so --model is only needed to deviate;
 	// were asked for. 9464 is OpenTelemetry's own default Prometheus exporter
 	// port, so a scraper config aimed at "the usual place" finds it.
 	cmd.PersistentFlags().BoolVar(&flagMetrics, "metrics", false, "Serve rate-limit usage metrics in Prometheus text format at /metrics (see --metrics-port)")
-	cmd.PersistentFlags().StringVar(&flagMetricsPort, "metrics-port", "9464", "Port for the rate-limit metrics HTTP server")
+	cmd.PersistentFlags().StringVar(&flagMetricsPort, "metrics-port", "9464", "Port for the rate-limit metrics HTTP server, on loopback. Give host:port (e.g. 0.0.0.0:9464) to let a scraper on another host reach it")
 	// --cpuprofile writes a runtime CPU profile to the given path for the whole
 	// process lifetime. This is the profile PGO consumes: `go build` reads a CPU
 	// pprof profile (default.pgo in the main package dir, or -pgo=<path>) to
@@ -298,6 +302,7 @@ Set a default in ~/.pi-go/config.json so --model is only needed to deviate;
 	cmd.AddCommand(newPluginCmd())
 	cmd.AddCommand(newSkillsCmd())
 	cmd.AddCommand(newMCPCmd())
+	cmd.AddCommand(newTrustCmd())
 
 	return cmd
 }
@@ -600,17 +605,28 @@ func startPprofServer() {
 		return
 	}
 	pprofOnce.Do(func() {
-		addr := ":" + flagPprofPort
+		addr := debugListenAddr(flagPprofPort)
 		go func() {
 			slog.Info("pprof server listening",
 				"addr", addr,
 				"profile", flagPprof,
-				"collect_with", "go tool pprof http://localhost:"+flagPprofPort+"/debug/pprof/heap")
+				"collect_with", "go tool pprof http://"+addr+"/debug/pprof/heap")
 			if err := http.ListenAndServe(addr, nil); err != nil {
 				slog.Error("pprof server error", "error", err)
 			}
 		}()
 	})
+}
+
+// debugListenAddr turns a --pprof-port / --metrics-port value into a listen
+// address. A bare port binds loopback: both endpoints are unauthenticated, and
+// pprof serves the process command line and heap, so reaching them from another
+// host has to be something the operator asked for by naming the host.
+func debugListenAddr(portOrAddr string) string {
+	if strings.Contains(portOrAddr, ":") {
+		return portOrAddr
+	}
+	return net.JoinHostPort("127.0.0.1", portOrAddr)
 }
 
 // metricsOnce guards the metrics listener the same way pprofOnce guards the
@@ -631,7 +647,7 @@ func startMetricsServer() {
 		return
 	}
 	metricsOnce.Do(func() {
-		addr := ":" + flagMetricsPort
+		addr := debugListenAddr(flagMetricsPort)
 		mux := http.NewServeMux()
 		mux.Handle("/metrics", ratelimit.MetricsHandler())
 		go func() {
@@ -716,7 +732,7 @@ func initNonInteractiveRuntime(ctx context.Context, cfg *config.Config, cwd, san
 	}
 
 	if home, hErr := os.UserHomeDir(); hErr == nil {
-		if aErr := sandbox.AddExtraDir(filepath.Join(home, ".pi-go")); aErr != nil {
+		if aErr := sandbox.AddExtraDir(filepath.Join(home, ".pi-go"), tools.WithProtected(tools.PiHomeProtected()...)); aErr != nil {
 			fmt.Fprintf(os.Stderr, "pi-go: warning: could not add ~/.pi-go to sandbox: %v\n", aErr)
 		}
 	}
@@ -869,7 +885,7 @@ func runNonInteractive(
 	// capability it cannot use. Gate on a server existing, then advertise only
 	// as much surface as the mode asks for. The after-tool callback stays wired
 	// either way; it is free when no server starts.
-	coreTools, err = appendNonInteractiveLSPTools(coreTools, lspMgr)
+	coreTools, err = appendNonInteractiveLSPTools(coreTools, lspMgr, runtime.sandbox)
 	if err != nil {
 		return err
 	}
@@ -903,6 +919,13 @@ func runNonInteractive(
 		coreTools, allToolsets = essentialTools(coreTools), nil
 		instruction = compactInstructionParts().String()
 	}
+
+	// --tools is enforced here, after everything above has added to the set, so
+	// nothing assembled later can slip past it. A subagent declared read-only
+	// gets no bash, write or edit however its prompt is worded. External
+	// toolsets (MCP, A2A, fetch_docs) cannot be named by an agent definition's
+	// list, so a restricted run has none.
+	coreTools, allToolsets = restrictTools(flagTools, coreTools, allToolsets)
 
 	// Session logger. Created before the agent so it can capture the agent's
 	// non-fatal diagnostics (e.g. unresolved instruction placeholders) in the
@@ -973,6 +996,15 @@ func runNonInteractive(
 // appendNonInteractiveMemoryTools adds the memory tools when a store is
 // configured. Memory is optional: a tool-construction failure is a warning and
 // the run continues without them.
+// restrictTools applies a --tools allow-list. An empty list restricts nothing.
+func restrictTools(allowlist string, core []adktool.Tool, toolsets []adktool.Toolset) ([]adktool.Tool, []adktool.Toolset) {
+	allow, restricted := tools.ParseToolAllowlist(allowlist)
+	if !restricted {
+		return core, toolsets
+	}
+	return tools.FilterTools(core, allow), nil
+}
+
 func appendNonInteractiveMemoryTools(coreTools []adktool.Tool, memStore memory.Store) []adktool.Tool {
 	if memStore == nil {
 		return coreTools
@@ -1009,11 +1041,11 @@ func buildNonInteractiveInstruction(palaceContext string) string {
 // capability it cannot use. Gate on a server existing, then advertise only
 // as much surface as the mode asks for. The after-tool callback stays wired
 // either way; it is free when no server starts.
-func appendNonInteractiveLSPTools(coreTools []adktool.Tool, lspMgr *lsp.Manager) ([]adktool.Tool, error) {
+func appendNonInteractiveLSPTools(coreTools []adktool.Tool, lspMgr *lsp.Manager, sb *tools.Sandbox) ([]adktool.Tool, error) {
 	if !lspMgr.AnyAvailable() {
 		return coreTools, nil
 	}
-	lspTools, lspErr := tools.LSPToolsFor(lspMgr, resolveLSPMode())
+	lspTools, lspErr := tools.LSPToolsFor(lspMgr, sb, resolveLSPMode())
 	if lspErr != nil {
 		return nil, fmt.Errorf("creating LSP tools: %w", lspErr)
 	}
@@ -2137,6 +2169,15 @@ func LoadDotEnv() {
 	loadDotEnv()
 }
 
+// LoadHomeDotEnv loads only the user's own ~/.pi-go/.env. Startup runs it ahead
+// of the project-trust check so a setting the user keeps there — the trust
+// override included — is already in effect when the check runs.
+func LoadHomeDotEnv() {
+	if home, err := os.UserHomeDir(); err == nil {
+		loadDotEnvFile(filepath.Join(home, ".pi-go", ".env"))
+	}
+}
+
 // loadDotEnv loads environment variables from ~/.pi-go/.env and project
 // .pi-go/.env. These files are written by login/config flows and take
 // precedence over the inherited shell environment — a user who ran `/login`
@@ -2144,11 +2185,11 @@ func LoadDotEnv() {
 // different API key from earlier. Lines in the files override the process env;
 // missing keys fall through to whatever the shell set.
 func loadDotEnv() {
-	if home, err := os.UserHomeDir(); err == nil {
-		loadDotEnvFile(filepath.Join(home, ".pi-go", ".env"))
-	}
+	LoadHomeDotEnv()
 	if cwd, err := os.Getwd(); err == nil {
-		if projectEnv := findNearestDotEnv(cwd); projectEnv != "" {
+		// A project .env can set PATH, BASH_ENV or a provider base URL, so it
+		// is applied only once the user has approved its content.
+		if projectEnv := findNearestDotEnv(cwd); projectEnv != "" && trust.Allowed(projectEnv) {
 			loadDotEnvFile(projectEnv)
 		}
 	}

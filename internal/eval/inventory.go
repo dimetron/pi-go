@@ -97,7 +97,7 @@ func Inventory(dir string) ([]ToolInfo, error) {
 	}
 	add("memory", "memory", memTools)
 
-	lspTools, err := tools.LSPToolsFor(lsp.NewManager(nil), tools.LSPFull)
+	lspTools, err := tools.LSPToolsFor(lsp.NewManager(nil), nil, tools.LSPFull)
 	if err != nil {
 		return nil, fmt.Errorf("inventory lsp tools: %w", err)
 	}

@@ -186,7 +186,7 @@ func TestLSPToolsRunSkipBranch(t *testing.T) {
 	}
 	mgr := lsp.NewManager(&lsp.ManagerConfig{Disabled: disabled})
 
-	tools, err := LSPTools(mgr)
+	tools, err := LSPTools(mgr, nil)
 	if err != nil {
 		t.Fatalf("LSPTools: %v", err)
 	}

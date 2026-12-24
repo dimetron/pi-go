@@ -701,14 +701,16 @@ func TestE2ELSPToolRegistration(t *testing.T) {
 		want  []string
 	}{
 		{
-			name:  "default is minimal",
-			tools: tools.LSPTools,
-			want:  []string{"lsp-symbols", "lsp-diagnostics"},
+			name: "default is minimal",
+			tools: func(m *lsp.Manager) ([]adktool.Tool, error) {
+				return tools.LSPTools(m, nil)
+			},
+			want: []string{"lsp-symbols", "lsp-diagnostics"},
 		},
 		{
 			name: "full",
 			tools: func(m *lsp.Manager) ([]adktool.Tool, error) {
-				return tools.LSPToolsFor(m, tools.LSPFull)
+				return tools.LSPToolsFor(m, nil, tools.LSPFull)
 			},
 			want: []string{
 				"lsp-diagnostics", "lsp-definition", "lsp-references", "lsp-hover",

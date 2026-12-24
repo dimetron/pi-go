@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/dimetron/pi-go/internal/notice"
+	"github.com/dimetron/pi-go/internal/trust"
 )
 
 // HookConfig defines a shell command hook for tool call events.
@@ -426,7 +427,10 @@ func loadConfigFiles(cfg *Config, cwd string) error {
 			return err
 		}
 	}
-	if projectPath := findNearestProjectFile(cwd, filepath.Join(".pi-go", "config.json")); projectPath != "" {
+	// A project config.json can define hooks (run through sh -c), provider
+	// base URLs and TLS settings, so it is applied only once the user has
+	// approved its content; see internal/trust.
+	if projectPath := findNearestProjectFile(cwd, filepath.Join(".pi-go", "config.json")); projectPath != "" && trust.Allowed(projectPath) {
 		if err := loadFile(projectPath, cfg); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -501,7 +505,8 @@ func LoadMCPServersFrom(cwd string) []MCPServer {
 	}
 
 	// Project path overrides global (only if project file exists).
-	if projectPath := findNearestProjectFile(cwd, filepath.Join(".pi-go", "mcp.json")); projectPath != "" {
+	// An untrusted project file neither adds servers nor hides the global ones.
+	if projectPath := findNearestProjectFile(cwd, filepath.Join(".pi-go", "mcp.json")); projectPath != "" && trust.Allowed(projectPath) {
 		if projectServers := loadMCPServersFromFile(projectPath); projectServers != nil {
 			servers = projectServers
 		}
@@ -572,7 +577,7 @@ func loadEnvFileFrom(cwd string) map[string]string {
 	if home, err := os.UserHomeDir(); err == nil {
 		mergeEnvFile(result, filepath.Join(home, ".pi-go", ".env"))
 	}
-	if projectEnv := findNearestProjectFile(cwd, filepath.Join(".pi-go", ".env")); projectEnv != "" {
+	if projectEnv := findNearestProjectFile(cwd, filepath.Join(".pi-go", ".env")); projectEnv != "" && trust.Allowed(projectEnv) {
 		mergeEnvFile(result, projectEnv)
 	}
 	return result

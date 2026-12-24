@@ -266,14 +266,15 @@ func (pm *PairingManager) CleanupExpired() {
 	}
 }
 
-// PairResponse is the JSON body returned by the pairing endpoints. It
-// deliberately carries no token: /api/pair answers unauthenticated callers, so
-// anything in here is public. The token stays server-side and reaches the
-// operator out-of-band (the startup banner) and the browser as the pi_token
-// cookie set once a code is submitted. The internal view that does carry the
-// token is ServerV2.activePair.
+// PairResponse is the JSON body returned by /api/pair. It carries neither the
+// token nor the code: the endpoint answers unauthenticated callers, and the
+// code is exactly what /api/pair/submit exchanges for the session cookie, so
+// returning it would hand a terminal to anyone who can reach the port. The code
+// reaches the operator on their own terminal (the startup banner, and
+// Config.OnPairCode for a replacement); the pairing page only needs to know
+// that a pair is waiting.
 type PairResponse struct {
-	Code string `json:"code"`
+	Status PairStatus `json:"status"`
 }
 
 // StatusResponse represents the API response for status check.

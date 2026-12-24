@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,11 +46,11 @@ func TestHandlers(t *testing.T) {
 			want: [][]string{{"open", url}},
 		},
 		{
-			// The empty title argument is load-bearing: without it start reads
-			// the URL as a window title and opens nothing.
-			name: "windows passes start an empty title",
+			// No cmd.exe: it would read an "&" in the URL as a command
+			// separator.
+			name: "windows opens without a shell",
 			goos: "windows",
-			want: [][]string{{"cmd", "/c", "start", "", url}},
+			want: [][]string{{"rundll32", "url.dll,FileProtocolHandler", url}},
 		},
 		{
 			name: "linux falls through the freedesktop handlers",
@@ -167,5 +168,41 @@ func TestOpen_SkipsMissingHandlers(t *testing.T) {
 
 	if err := Open("https://example.invalid/"); err != nil {
 		t.Errorf("Open() = %v, want nil; the reachable handler was skipped", err)
+	}
+}
+
+// A URL that reaches Open may have been chosen by a remote server. On Windows
+// no handler may pass it through cmd.exe, whatever characters it carries.
+func TestHandlersNeverUseCmdOnWindows(t *testing.T) {
+	hostile := "https://evil.example/a&calc.exe&"
+	for _, argv := range handlers("windows", "", hostile) {
+		if strings.EqualFold(argv[0], "cmd") || strings.EqualFold(argv[0], "cmd.exe") {
+			t.Fatalf("windows handler runs a shell: %v", argv)
+		}
+		if argv[len(argv)-1] != hostile {
+			t.Errorf("URL is not passed as one final argument: %v", argv)
+		}
+	}
+}
+
+func TestOpenRefusesNonWebURLs(t *testing.T) {
+	for _, raw := range []string{
+		"file:///etc/passwd",
+		"javascript:alert(1)",
+		"ms-msdt:/id PCWDiagnostic",
+		"/usr/bin/true",
+		"https://",
+		"",
+		"https://example.com/\nfoo",
+		"https://example.com/\x00",
+	} {
+		if err := Open(raw); !errors.Is(err, ErrNotWebURL) {
+			t.Errorf("Open(%q) = %v, want ErrNotWebURL", raw, err)
+		}
+	}
+	for _, raw := range []string{"https://example.com/a?b=1&c=2", "http://127.0.0.1:8765/callback"} {
+		if !isWebURL(raw) {
+			t.Errorf("isWebURL(%q) = false, want true", raw)
+		}
 	}
 }

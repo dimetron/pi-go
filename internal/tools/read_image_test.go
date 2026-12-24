@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -582,5 +583,120 @@ func TestReadImageHandler_RealNetwork(t *testing.T) {
 	}
 	if int64(len(data)) != int64(out.Size) {
 		t.Errorf("readback size = %d, want %d", len(data), out.Size)
+	}
+}
+
+func TestRejectPrivateIP_ReservedRanges(t *testing.T) {
+	for _, s := range []string{
+		"100.64.0.1", "100.127.255.254", // CGNAT 100.64.0.0/10
+		"0.1.2.3", "0.255.255.255", // 0.0.0.0/8
+		"64:ff9b::7f00:1", "64:ff9b::a00:1", // NAT64 embedding 127.0.0.1 / 10.0.0.1
+	} {
+		if err := rejectPrivateIP(net.ParseIP(s)); err == nil {
+			t.Errorf("%s must be rejected", s)
+		}
+	}
+	for _, s := range []string{"100.63.255.255", "100.128.0.1", "1.1.1.1", "2606:4700::1111"} {
+		if err := rejectPrivateIP(net.ParseIP(s)); err != nil {
+			t.Errorf("%s is public, got %v", s, err)
+		}
+	}
+}
+
+// The guard is re-run on every hop. A public host that 302s to an internal
+// address must not be followed.
+func TestReadImage_RedirectToPrivateHostIsRefused(t *testing.T) {
+	l6, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback: %v", err)
+	}
+	var internalHits int
+	internal := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		internalHits++
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes(t))
+	}))
+	internal.Listener.Close()
+	internal.Listener = l6
+	internal.StartTLS()
+	t.Cleanup(internal.Close)
+
+	front := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, internal.URL+"/secret.png", http.StatusFound)
+	}))
+	t.Cleanup(front.Close)
+
+	// Only the front server's address is allowed; ::1 stays private.
+	withAllowedTestHosts(t, "127.0.0.1")
+	withFetchClient(t, front.Client())
+
+	sb := testSandbox(t, t.TempDir())
+	_, err = fetchImageToCache(sb, front.URL+"/a.png")
+	if err == nil {
+		t.Fatal("redirect to a private address was followed")
+	}
+	if internalHits != 0 {
+		t.Fatalf("internal server was reached %d time(s)", internalHits)
+	}
+	if !strings.Contains(err.Error(), "redirect rejected") {
+		t.Errorf("want a redirect rejection, got: %v", err)
+	}
+}
+
+func TestCheckImageRedirect(t *testing.T) {
+	mk := func(raw string) *http.Request {
+		u, _ := url.Parse(raw)
+		return &http.Request{URL: u}
+	}
+	if err := checkImageRedirect(mk("http://8.8.8.8/x.png"), nil); err == nil {
+		t.Error("plain http hop must be rejected")
+	}
+	if err := checkImageRedirect(mk("https://169.254.169.254/latest"), nil); err == nil {
+		t.Error("metadata address must be rejected")
+	}
+	if err := checkImageRedirect(mk("https://100.64.0.1/x.png"), nil); err == nil {
+		t.Error("CGNAT address must be rejected")
+	}
+	if err := checkImageRedirect(mk("https://8.8.8.8/x.png"), nil); err != nil {
+		t.Errorf("public https hop rejected: %v", err)
+	}
+	via := make([]*http.Request, imageMaxRedirects)
+	if err := checkImageRedirect(mk("https://8.8.8.8/x.png"), via); err == nil {
+		t.Error("redirect chain must be bounded")
+	}
+}
+
+// The address the dialer actually connects to is checked, which is what stops a
+// resolver that answers a public IP to the pre-flight lookup and a private one
+// to the connect.
+func TestImageDialControl(t *testing.T) {
+	ctl := imageDialControl(nil)
+	for _, addr := range []string{"127.0.0.1:443", "10.1.2.3:443", "[::1]:443", "169.254.169.254:80", "100.64.0.9:443"} {
+		if err := ctl("tcp", addr, nil); err == nil {
+			t.Errorf("dial to %s must be refused", addr)
+		}
+	}
+	if err := ctl("tcp", "8.8.8.8:443", nil); err != nil {
+		t.Errorf("public dial refused: %v", err)
+	}
+	if err := imageDialControl(map[string]bool{"10.9.9.9:3128": true})("tcp", "10.9.9.9:3128", nil); err != nil {
+		t.Errorf("configured proxy address must be dialable: %v", err)
+	}
+}
+
+// End to end through the production client: with no override installed, a
+// server on loopback is refused at connect time even when the pre-flight host
+// check is bypassed by calling downloadToCache directly.
+func TestDownloadToCache_ProductionClientRefusesLoopbackAtDial(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("request reached a loopback server")
+	}))
+	t.Cleanup(srv.Close)
+	withFetchClient(t, nil)
+
+	sb := testSandbox(t, t.TempDir())
+	err := downloadToCache(sb, srv.URL+"/a.png", imageCacheDir+"/a.png")
+	if err == nil || !strings.Contains(err.Error(), "rejected") {
+		t.Fatalf("want a dial rejection, got: %v", err)
 	}
 }

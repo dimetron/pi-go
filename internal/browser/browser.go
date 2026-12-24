@@ -10,18 +10,42 @@ package browser
 
 import (
 	"errors"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 )
 
 // ErrNoHandler reports that the environment provides no program able to open a
 // URL.
 var ErrNoHandler = errors.New("no browser handler found")
 
+// ErrNotWebURL reports a URL that is not plain http or https.
+var ErrNotWebURL = errors.New("refusing to open a URL that is not http or https")
+
+// isWebURL reports whether raw is an absolute http(s) URL with a host and no
+// control characters.
+func isWebURL(raw string) bool {
+	if strings.ContainsFunc(raw, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return false
+	}
+	u, err := neturl.Parse(raw)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return u.Scheme == "http" || u.Scheme == "https"
+}
+
 // Open opens url in the user's browser, returning ErrNoHandler if nothing in
 // the environment can.
 func Open(url string) error {
+	// The URL can come from a server pi is talking to — an MCP server names
+	// its own OAuth authorization endpoint — so it is checked before it is
+	// handed to a launcher that would act on a file path or a custom scheme.
+	if !isWebURL(url) {
+		return ErrNotWebURL
+	}
 	for _, argv := range handlers(runtime.GOOS, os.Getenv("BROWSER"), url) {
 		if _, err := exec.LookPath(argv[0]); err != nil {
 			continue
@@ -51,9 +75,12 @@ func handlers(goos, browserEnv, url string) [][]string {
 	case "darwin":
 		return append(argvs, []string{"open", url})
 	case "windows":
-		// The empty string is start's title argument. Without it start reads a
-		// quoted URL as the window title and opens nothing.
-		return append(argvs, []string{"cmd", "/c", "start", "", url})
+		// Not "cmd /c start": cmd.exe parses its command line itself, and Go
+		// quotes an argument only when it contains a space, so an "&" in the
+		// URL — every OAuth URL has one, and a hostile server can choose what
+		// follows it — would end the start command and begin another. rundll32
+		// receives the URL as one argument and no shell reads it.
+		return append(argvs, []string{"rundll32", "url.dll,FileProtocolHandler", url})
 	default:
 		return append(argvs,
 			[]string{"xdg-open", url},      // freedesktop, the usual answer

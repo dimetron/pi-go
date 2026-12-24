@@ -11,12 +11,20 @@ var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(export\s+\w*(?:key|token|secret|password|passwd)\w*\s*=\s*"?)([^"'\s]{8,})("?)`),
 	// Bearer <token> in output
 	regexp.MustCompile(`(?i)(Bearer\s+)(\S{8,})`),
+	// sk-ant-api03-..., sk-proj-... and friends: the body contains - and _, which
+	// the legacy pattern below stops at, leaving the tail of the key in the output.
+	// The \b keeps "disk-usage-..." and "ask-me-..." from matching.
+	regexp.MustCompile(`()(\bsk-(?:ant|proj|svcacct|admin)-[a-zA-Z0-9_-]{20,})`),
 	// sk-... (OpenAI-style keys)
-	regexp.MustCompile(`()(sk-[a-zA-Z0-9]{20,})`),
+	regexp.MustCompile(`()(\bsk-[a-zA-Z0-9]{20,})`),
 	// ghp_... (GitHub PATs)
 	regexp.MustCompile(`()(ghp_[a-zA-Z0-9]{20,})`),
 	// gho_... (GitHub OAuth)
 	regexp.MustCompile(`()(gho_[a-zA-Z0-9]{20,})`),
+	// ghs_/ghu_/ghr_ (GitHub app, user-to-server and refresh tokens)
+	regexp.MustCompile(`()(gh[sur]_[a-zA-Z0-9]{20,})`),
+	// github_pat_... (fine-grained PATs)
+	regexp.MustCompile(`()(github_pat_[a-zA-Z0-9_]{20,})`),
 	// JWTs
 	regexp.MustCompile(`()(eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9._-]+\.[a-zA-Z0-9._-]+)`),
 	// AWS access key IDs

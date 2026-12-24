@@ -3,7 +3,16 @@
 //
 // Usage:
 //
-//	govulncheck -format json ./... | go run ./hack/vulngate
+//	go run ./hack/vulngate ./...
+//
+// With package patterns it runs govulncheck itself, so it sees the scanner's
+// exit status. The earlier form, `govulncheck -format json ./... | vulngate`,
+// could not: a shell pipeline reports only the last command, so a scan that
+// died loading packages produced an empty stream, and an empty stream has no
+// findings in it — the gate printed "No findings" and passed. A security gate
+// that passes when the scan did not run is worse than no gate. Reading a
+// stream on stdin still works, and is held to the same standard: a stream
+// without govulncheck's opening config message is not a completed scan.
 //
 // A finding is actionable when its advisory names a fixed version: upgrade the
 // module and the problem goes away. A finding with no fixed version cannot be
@@ -28,6 +37,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"sort"
 	"strings"
 )
@@ -35,8 +45,9 @@ import (
 // govulncheckMessage is one object from the JSON stream. Every message carries
 // at most one of these fields, so the rest stay nil.
 type govulncheckMessage struct {
-	OSV     *osvEntry `json:"osv"`
-	Finding *finding  `json:"finding"`
+	Config  *json.RawMessage `json:"config"`
+	OSV     *osvEntry        `json:"osv"`
+	Finding *finding         `json:"finding"`
 }
 
 // osvEntry is the advisory body. govulncheck emits one for every advisory it
@@ -104,6 +115,7 @@ func run(r io.Reader, out io.Writer) (int, error) {
 
 	advisories := map[string]*osvEntry{}
 	reported := map[string]bool{}
+	sawConfig := false
 
 	for {
 		var msg govulncheckMessage
@@ -113,12 +125,22 @@ func run(r io.Reader, out io.Writer) (int, error) {
 			}
 			return 2, fmt.Errorf("decoding govulncheck output: %w", err)
 		}
+		if msg.Config != nil {
+			sawConfig = true
+		}
 		if msg.OSV != nil && msg.OSV.ID != "" {
 			advisories[msg.OSV.ID] = msg.OSV
 		}
 		if msg.Finding != nil && msg.Finding.OSV != "" {
 			reported[msg.Finding.OSV] = true
 		}
+	}
+
+	// govulncheck opens every run with a config message. Its absence means
+	// what was read is not the output of a scan — typically nothing at all,
+	// because the scanner failed before printing.
+	if !sawConfig {
+		return 2, errors.New("no govulncheck output to judge: the scan did not run or failed before reporting")
 	}
 
 	ids := make([]string, 0, len(reported))
@@ -166,8 +188,39 @@ func run(r io.Reader, out io.Writer) (int, error) {
 	return 0, nil
 }
 
+// scan runs govulncheck over the given package patterns and gates its output.
+// The scanner's own failure is a failure of the gate, whatever it managed to
+// print first.
+func scan(patterns []string, out, errOut io.Writer) (int, error) {
+	cmd := exec.Command("govulncheck", append([]string{"-format", "json"}, patterns...)...)
+	cmd.Stderr = errOut
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return 2, fmt.Errorf("starting govulncheck: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return 2, fmt.Errorf("starting govulncheck: %w", err)
+	}
+	code, runErr := run(stdout, out)
+	// Drain what run did not read so the scanner is not left blocked on a full
+	// pipe, then collect its status.
+	_, _ = io.Copy(io.Discard, stdout)
+	if err := cmd.Wait(); err != nil {
+		return 2, fmt.Errorf("govulncheck failed, so its findings cannot be trusted: %w", err)
+	}
+	return code, runErr
+}
+
 func main() {
-	code, err := run(os.Stdin, os.Stdout)
+	var (
+		code int
+		err  error
+	)
+	if patterns := os.Args[1:]; len(patterns) > 0 {
+		code, err = scan(patterns, os.Stdout, os.Stderr)
+	} else {
+		code, err = run(os.Stdin, os.Stdout)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "vulngate:", err)
 	}

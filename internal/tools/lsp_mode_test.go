@@ -62,7 +62,7 @@ func TestLSPToolsForMode(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.mode), func(t *testing.T) {
-			ts, err := LSPToolsFor(mgr, tt.mode)
+			ts, err := LSPToolsFor(mgr, nil, tt.mode)
 			if err != nil {
 				t.Fatalf("LSPToolsFor(%q): %v", tt.mode, err)
 			}
@@ -87,7 +87,7 @@ func TestLSPToolsForMode(t *testing.T) {
 // TestLSPToolsDefaultsToMinimal pins the default: the exported LSPTools is what
 // every session pays for, so it must be the two-tool set, not all seven.
 func TestLSPToolsDefaultsToMinimal(t *testing.T) {
-	ts, err := LSPTools(lsp.NewManager(nil))
+	ts, err := LSPTools(lsp.NewManager(nil), nil)
 	if err != nil {
 		t.Fatalf("LSPTools: %v", err)
 	}
@@ -104,8 +104,8 @@ func TestLSPToolsDefaultsToMinimal(t *testing.T) {
 // must still exist in full, so raising the mode never removes a tool.
 func TestMinimalIsSubsetOfFull(t *testing.T) {
 	mgr := lsp.NewManager(nil)
-	minTools, _ := LSPToolsFor(mgr, LSPMin)
-	fullTools, _ := LSPToolsFor(mgr, LSPFull)
+	minTools, _ := LSPToolsFor(mgr, nil, LSPMin)
+	fullTools, _ := LSPToolsFor(mgr, nil, LSPFull)
 
 	fullNames := make([]string, 0, len(fullTools))
 	for _, x := range fullTools {
