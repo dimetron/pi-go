@@ -106,7 +106,14 @@ func Spill(ctx agent.Context, full string) string {
 }
 
 func spillSuffix(ctx agent.Context, suffix, full string) string {
-	path := spillPath(ctx, suffix)
+	return spillTargetText(resolveSpillTarget(ctx), suffix, full)
+}
+
+// spillTargetText is spillSuffix for a target resolved earlier, so a result
+// finished after its tool call returned (a background subagent) still lands in
+// the session that asked for it.
+func spillTargetText(t spillTarget, suffix, full string) string {
+	path := t.path(suffix)
 	if path == "" {
 		return ""
 	}

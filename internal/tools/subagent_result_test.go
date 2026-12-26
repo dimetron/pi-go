@@ -215,7 +215,7 @@ func TestSubagentChildGetsDepthAndParent(t *testing.T) {
 	orch := fakeChildOrch(t, `printf '{"type":"text_delta","delta":"depth=%s parent=%s"}\n' "$PI_SUBAGENT_DEPTH" "$PI_PARENT_SESSION"`)
 	res := runSubagentStep(context.Background(), orch, nil,
 		subagentStepMeta{PipelineID: "p", Mode: "single", Step: 1, Total: 1},
-		"explore", "go", parentAttributionFor("parent-sess"))
+		"explore", "go", parentAttributionFor("parent-sess"), spillTarget{})
 	if res.Result != "depth=1 parent=parent-sess" {
 		t.Errorf("child saw %q", res.Result)
 	}

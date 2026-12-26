@@ -48,6 +48,14 @@ type SubagentInput struct {
 
 	// Chain mode: sequential pipeline of agents.
 	Chain []ChainItem `json:"chain,omitempty"`
+
+	// Background (single mode): start the agent and return a handle at once.
+	// The result arrives later as a message marked as subagent output.
+	Background bool `json:"background,omitempty"`
+	// Action: spawn (default), list or stop.
+	Action string `json:"action,omitempty"`
+	// Handle names the background run to stop, or "all".
+	Handle string `json:"handle,omitempty"`
 }
 
 // TaskItem defines a single task in parallel mode.
@@ -71,6 +79,10 @@ type SubagentOutput struct {
 	// is also recorded on the parent session (see recordChildUsage). It is
 	// absent when no child reported any.
 	Usage *subagent.Usage `json:"usage,omitempty"`
+	// Handle names the background run that was started.
+	Handle string `json:"handle,omitempty"`
+	// Jobs is the background runs, for action list and stop.
+	Jobs []BackgroundJobInfo `json:"jobs,omitempty"`
 }
 
 // Terminal statuses of one subagent run.
@@ -98,6 +110,10 @@ type AgentResult struct {
 	// Summary is the first paragraph of the answer, capped at summaryMaxBytes.
 	Summary string `json:"summary,omitempty"`
 	Result  string `json:"result"`
+	// FullOutputPath is the file holding the whole answer when Result was cut
+	// to the output cap. Empty when Result is complete or nothing could be
+	// written.
+	FullOutputPath string `json:"full_output_path,omitempty"`
 	// FilesChanged lists the paths the child asked its write and edit tools to
 	// change, in first-use order. It comes from the tool calls, not from a
 	// diff, so a call the child's own guard refused is still listed. Empty for
@@ -126,12 +142,19 @@ type SubagentEvent struct {
 type SubagentEventCallback func(event SubagentEvent)
 
 // NewSubagentTool creates the subagent ADK tool wired to an Orchestrator.
-func NewSubagentTool(orch *subagent.Orchestrator, onEvent SubagentEventCallback) (tool.Tool, error) {
+func NewSubagentTool(orch *subagent.Orchestrator, onEvent SubagentEventCallback, opts ...SubagentOption) (tool.Tool, error) {
+	var o subagentOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	desc := buildSubagentDescription(orch)
+	if o.background != nil {
+		desc += backgroundDescription
+	}
 
 	return newTool("subagent", desc,
 		func(ctx agent.Context, input SubagentInput) (SubagentOutput, error) {
-			return subagentHandler(ctx, orch, input, onEvent)
+			return subagentHandlerWith(ctx, orch, input, onEvent, o.background)
 		},
 		// Common LLM parameter name mistakes
 		map[string]string{
@@ -149,11 +172,11 @@ func NewSubagentTool(orch *subagent.Orchestrator, onEvent SubagentEventCallback)
 // It returns none when this process is itself a subagent at the nesting limit
 // (PI_SUBAGENT_DEPTH, see subagent.CanSpawn): the tool is never registered, so
 // the child's model cannot be prompted into using it.
-func SubagentTools(orch *subagent.Orchestrator, onEvent SubagentEventCallback) ([]tool.Tool, error) {
+func SubagentTools(orch *subagent.Orchestrator, onEvent SubagentEventCallback, opts ...SubagentOption) ([]tool.Tool, error) {
 	if !subagent.CanSpawn() {
 		return nil, nil
 	}
-	t, err := NewSubagentTool(orch, onEvent)
+	t, err := NewSubagentTool(orch, onEvent, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +240,28 @@ Reviewing a committed change (single mode, base):
 
 // subagentHandler dispatches to the appropriate mode handler.
 func subagentHandler(ctx agent.Context, orch *subagent.Orchestrator, input SubagentInput, onEvent SubagentEventCallback) (SubagentOutput, error) {
+	return subagentHandlerWith(ctx, orch, input, onEvent, nil)
+}
+
+// subagentHandlerWith is subagentHandler with the background registry, which
+// is nil when the process has no way to hand a late result back.
+func subagentHandlerWith(ctx agent.Context, orch *subagent.Orchestrator, input SubagentInput, onEvent SubagentEventCallback, reg *BackgroundRegistry) (SubagentOutput, error) {
+	switch strings.ToLower(strings.TrimSpace(input.Action)) {
+	case "", "spawn":
+	case "list":
+		return backgroundList(reg)
+	case "stop":
+		return backgroundStop(reg, input.Handle)
+	default:
+		return SubagentOutput{}, fmt.Errorf("unknown action %q: use spawn, list or stop", input.Action)
+	}
 	mode := detectMode(input)
+	if input.Background {
+		if mode != "single" {
+			return SubagentOutput{}, fmt.Errorf("background needs single mode: {agent, task, background: true}")
+		}
+		return backgroundSpawn(ctx, orch, input, onEvent, reg)
+	}
 
 	switch mode {
 	case "single":
@@ -308,7 +352,7 @@ func singleModeHandler(ctx agent.Context, orch *subagent.Orchestrator, input Sub
 
 	// Consume events, forward to TUI, accumulate result.
 	meta := subagentStepMeta{PipelineID: pipelineID, Mode: "single", Step: 1, Total: 1}
-	out := forwardSubagentEvents(events, onEvent, agentID, meta)
+	out := collectSubagentEvents(events, onEvent, agentID, meta, resolveSpillTarget(ctx))
 
 	emitEvent(onEvent, SubagentEvent{
 		AgentID: agentID, Kind: "done",
@@ -406,7 +450,7 @@ func checkSubagentPipeline(orch *subagent.Orchestrator, spec subagentPipelineSpe
 // runSubagentStep spawns one agent, forwards its events to the callback and
 // returns the finished result. A spawn failure comes back as a failed
 // AgentResult, never as an error: the model can act on the former.
-func runSubagentStep(ctx context.Context, orch *subagent.Orchestrator, onEvent SubagentEventCallback, meta subagentStepMeta, agentName, prompt string, parent *pisession.AgentContext) AgentResult {
+func runSubagentStep(ctx context.Context, orch *subagent.Orchestrator, onEvent SubagentEventCallback, meta subagentStepMeta, agentName, prompt string, parent *pisession.AgentContext, spill spillTarget) AgentResult {
 	stepStart := time.Now()
 
 	events, agentID, err := orch.SpawnWithInput(ctx, subagent.AgentInput{
@@ -433,7 +477,7 @@ func runSubagentStep(ctx context.Context, orch *subagent.Orchestrator, onEvent S
 		Total:      meta.Total,
 	})
 
-	out := forwardSubagentEvents(events, onEvent, agentID, meta)
+	out := collectSubagentEvents(events, onEvent, agentID, meta, spill)
 
 	emitEvent(onEvent, SubagentEvent{
 		AgentID:    agentID,
@@ -456,20 +500,23 @@ type stepOutcome struct {
 	files   []string
 	usage   subagent.Usage
 	hasUsed bool
+	// fullPath holds the whole answer when text was cut.
+	fullPath string
 }
 
 // toResult builds the model-facing AgentResult.
 func (o stepOutcome) toResult(agentName, agentID, duration string) AgentResult {
 	res := AgentResult{
-		Agent:        agentName,
-		AgentID:      agentID,
-		Status:       o.status,
-		Summary:      summarizeAnswer(o.text),
-		Result:       o.text,
-		FilesChanged: o.files,
-		Error:        o.errMsg,
-		Duration:     duration,
-		SessionID:    o.sessID,
+		Agent:          agentName,
+		AgentID:        agentID,
+		Status:         o.status,
+		Summary:        summarizeAnswer(o.text),
+		Result:         o.text,
+		FullOutputPath: o.fullPath,
+		FilesChanged:   o.files,
+		Error:          o.errMsg,
+		Duration:       duration,
+		SessionID:      o.sessID,
 	}
 	if o.hasUsed {
 		u := o.usage
@@ -542,6 +589,14 @@ func (o *stepOutcome) addChangedFile(ev subagent.Event) {
 // event to the callback with pipeline metadata attached, and returns what the
 // stream amounts to.
 func forwardSubagentEvents(events <-chan subagent.Event, onEvent SubagentEventCallback, agentID string, meta subagentStepMeta) stepOutcome {
+	return collectSubagentEvents(events, onEvent, agentID, meta, spillTarget{})
+}
+
+// collectSubagentEvents is forwardSubagentEvents that also writes the full
+// answer to the session's tool-output directory when it has to be cut. The
+// file is named for the agent, so the several results of one parallel call do
+// not overwrite each other.
+func collectSubagentEvents(events <-chan subagent.Event, onEvent SubagentEventCallback, agentID string, meta subagentStepMeta, spill spillTarget) stepOutcome {
 	out := stepOutcome{status: StatusAnswered}
 	var result strings.Builder
 
@@ -561,7 +616,11 @@ func forwardSubagentEvents(events <-chan subagent.Event, onEvent SubagentEventCa
 		})
 		out.collect(ev, &result)
 	}
-	out.text = truncateOutput(result.String())
+	full := result.String()
+	out.text = truncateOutput(full)
+	if len(full) > maxOutputBytes {
+		out.fullPath = spillTargetText(spill, "-"+agentID, full)
+	}
 	return out
 }
 
@@ -643,13 +702,14 @@ func parallelModeHandler(ctx agent.Context, orch *subagent.Orchestrator, input S
 	var wg sync.WaitGroup
 	spawnCtx := resolveContext(ctx)
 	parent := parentAttribution(ctx)
+	spill := resolveSpillTarget(ctx)
 
 	for i, task := range tasks {
 		wg.Add(1)
 		go func(idx int, t subagentTask) {
 			defer wg.Done()
 			meta := subagentStepMeta{PipelineID: pipelineID, Mode: spec.Mode, Step: idx + 1, Total: total}
-			results[idx] = runSubagentStep(spawnCtx, orch, onEvent, meta, t.Agent, t.Task, parent)
+			results[idx] = runSubagentStep(spawnCtx, orch, onEvent, meta, t.Agent, t.Task, parent, spill)
 		}(i, task)
 	}
 
@@ -685,12 +745,13 @@ func chainModeHandler(ctx agent.Context, orch *subagent.Orchestrator, input Suba
 	results := make([]AgentResult, 0, total)
 	spawnCtx := resolveContext(ctx)
 	parent := parentAttribution(ctx)
+	spill := resolveSpillTarget(ctx)
 	previousResult := ""
 
 	for idx, step := range tasks {
 		meta := subagentStepMeta{PipelineID: pipelineID, Mode: spec.Mode, Step: idx + 1, Total: total}
 		// Expand template placeholders in the task prompt.
-		res := runSubagentStep(spawnCtx, orch, onEvent, meta, step.Agent, expandChainTemplate(step.Task, previousResult), parent)
+		res := runSubagentStep(spawnCtx, orch, onEvent, meta, step.Agent, expandChainTemplate(step.Task, previousResult), parent, spill)
 		results = append(results, res)
 
 		// Chain stops on the first failure, spawn failures included.
