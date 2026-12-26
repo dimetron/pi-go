@@ -2,12 +2,15 @@
 package guardrail
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/gofrs/flock"
 )
 
 // DefaultMaxDailyTokens is the default daily token limit.
@@ -114,19 +117,31 @@ func (t *Tracker) AddWithCache(inputTokens, outputTokens, cachedTokens int32) er
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.ensureToday()
-
-	if t.limit > 0 {
-		projected := t.usage.TotalTokens() + int64(inputTokens) + int64(outputTokens)
-		if projected > t.limit {
-			return &LimitExceededError{
-				Limit: t.limit,
-				Used:  t.usage.TotalTokens(),
-				Asked: int64(inputTokens) + int64(outputTokens),
+	// The usage file is shared with every other pi process (subagents included),
+	// so the check and the write both happen under an inter-process lock, on the
+	// totals just re-read from disk.
+	var limitErr error
+	t.withFileLock(func() {
+		t.refresh()
+		if t.limit > 0 {
+			projected := t.usage.TotalTokens() + int64(inputTokens) + int64(outputTokens)
+			if projected > t.limit {
+				limitErr = &LimitExceededError{
+					Limit: t.limit,
+					Used:  t.usage.TotalTokens(),
+					Asked: int64(inputTokens) + int64(outputTokens),
+				}
+				return
 			}
 		}
-	}
+		t.recordLocked(inputTokens, outputTokens, cachedTokens)
+		t.save()
+	})
+	return limitErr
+}
 
+// recordLocked adds one request to the in-memory totals. Must hold mu.
+func (t *Tracker) recordLocked(inputTokens, outputTokens, cachedTokens int32) {
 	t.usage.InputTokens += int64(inputTokens)
 	t.usage.OutputTokens += int64(outputTokens)
 	if cachedTokens > 0 {
@@ -143,16 +158,15 @@ func (t *Tracker) AddWithCache(inputTokens, outputTokens, cachedTokens int32) er
 			t.cachePrefixTokens = int64(inputTokens)
 		}
 	}
-	t.save()
-	return nil
 }
 
-// Check returns an error if the daily limit is already exceeded.
+// Check returns an error if the daily limit is already exceeded. It re-reads
+// the shared usage file under the lock, so spend by other processes counts.
 func (t *Tracker) Check() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.ensureToday()
+	t.withFileLock(t.refresh)
 
 	if t.limit > 0 && t.usage.TotalTokens() >= t.limit {
 		return &LimitExceededError{
@@ -245,9 +259,37 @@ func (t *Tracker) ensureToday() {
 	today := time.Now().Format("2006-01-02")
 	if t.usage.Date != today {
 		t.usage = Usage{Date: today}
-		t.save()
 	}
 }
+
+// refresh replaces the in-memory totals with the usage file's, if it holds
+// today's. Must hold mu, and the file lock when a path is set.
+func (t *Tracker) refresh() {
+	t.ensureToday()
+	t.load()
+}
+
+// withFileLock runs fn holding an exclusive lock on a sidecar of the usage
+// file. The lock is flock(2) on Unix and LockFileEx on Windows (gofrs/flock),
+// so it serializes pi processes on every platform. If the lock cannot be taken
+// within a few seconds fn still runs: a stuck lock must not stop the agent.
+func (t *Tracker) withFileLock(fn func()) {
+	if t.filePath == "" {
+		fn()
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(t.filePath), 0700)
+	lk := flock.New(t.filePath + ".lock")
+	ctx, cancel := context.WithTimeout(context.Background(), lockTimeout)
+	defer cancel()
+	if ok, err := lk.TryLockContext(ctx, 5*time.Millisecond); err == nil && ok {
+		defer func() { _ = lk.Unlock() }()
+	}
+	fn()
+}
+
+// lockTimeout bounds the wait for the usage-file lock.
+const lockTimeout = 5 * time.Second
 
 func (t *Tracker) load() {
 	if t.filePath == "" {
@@ -282,7 +324,15 @@ func (t *Tracker) save() {
 	}
 
 	_ = os.MkdirAll(filepath.Dir(t.filePath), 0700)
-	_ = os.WriteFile(t.filePath, data, 0600)
+	// Write to a temp file and rename, so a process that reads the file
+	// without the lock (startup) never sees a half-written one.
+	tmp := t.filePath + ".tmp"
+	if os.WriteFile(tmp, data, 0600) != nil {
+		return
+	}
+	if os.Rename(tmp, t.filePath) != nil {
+		_ = os.Remove(tmp)
+	}
 }
 
 // SetContextWindowSize sets the model's context window size for display.
