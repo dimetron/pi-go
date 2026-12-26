@@ -132,8 +132,11 @@ type Verdict struct {
 	Action Action
 	Rule   Rule   // the deciding rule; zero when no rule matched
 	Source string // "user", "project", "saved" or "" for the default
-	// Subject is the string the rule was matched against.
+	// Subject is the string the rule was matched against (a path is case-folded
+	// on macOS and Windows). Display is the same subject as the user knows it,
+	// for messages and questions.
 	Subject string
+	Display string
 }
 
 // Evaluate applies the rules to a call without asking anyone.
@@ -147,11 +150,25 @@ func (p *Policy) Evaluate(toolName string, args map[string]any) (Verdict, error)
 	worst := Verdict{Action: Allow}
 	for i, s := range subs {
 		v := p.evalOne(toolName, s, isPath)
+		v.Display = s
+		if isPath && s != "" {
+			v.Display = p.displayOf(toolName, args)
+		}
 		if i == 0 || severity(v.Action) > severity(worst.Action) {
 			worst = v
 		}
 	}
 	return worst, nil
+}
+
+// displayOf is the path argument of a path tool as the user wrote it, made
+// absolute and symlink-resolved but not case-folded.
+func (p *Policy) displayOf(toolName string, args map[string]any) string {
+	raw, _ := args[builtins[toolName].arg].(string)
+	if raw == "" {
+		raw = "."
+	}
+	return p.displayPath(raw)
 }
 
 func severity(a Action) int {
@@ -238,7 +255,7 @@ func (p *Policy) Check(ctx context.Context, toolName string, args map[string]any
 	case Deny:
 		return denyReason(toolName, v)
 	}
-	dec, err := p.approver.Approve(ctx, Request{Tool: toolName, Class: classOf(toolName), Subject: v.Subject, Rule: v.Rule})
+	dec, err := p.approver.Approve(ctx, Request{Tool: toolName, Class: classOf(toolName), Subject: v.Display, Rule: v.Rule})
 	if err != nil || ctx.Err() != nil {
 		return "permission denied: approval was canceled or failed"
 	}
@@ -255,10 +272,10 @@ func (p *Policy) Check(ctx context.Context, toolName string, args map[string]any
 }
 
 func describe(toolName string, v Verdict) string {
-	if v.Subject == "" {
+	if v.Display == "" {
 		return toolName
 	}
-	return fmt.Sprintf("%s on %q", toolName, v.Subject)
+	return fmt.Sprintf("%s on %q", toolName, v.Display)
 }
 
 func ruleText(r Rule) string {

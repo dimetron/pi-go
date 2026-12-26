@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"iter"
 	"log/slog"
 	"net"
 	"net/http"
 	_ "net/http/pprof" // registers pprof HTTP handlers on /debug/pprof
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime/pprof"
 	"strings"
@@ -39,7 +37,7 @@ import (
 	"github.com/dimetron/pi-go/internal/pirpc"
 	"github.com/dimetron/pi-go/internal/provider"
 	"github.com/dimetron/pi-go/internal/ratelimit"
-	"github.com/dimetron/pi-go/internal/retry"
+	"github.com/dimetron/pi-go/internal/run"
 	pisession "github.com/dimetron/pi-go/internal/session"
 	"github.com/dimetron/pi-go/internal/subagent"
 	"github.com/dimetron/pi-go/internal/tools"
@@ -67,25 +65,31 @@ var (
 	// from the default value. Set by runRoot.
 	flagSocketChanged bool
 
-	flagContinue     bool
-	flagInsecure     bool
-	flagCACert       string
-	flagSmol         bool
-	flagSlow         bool
-	flagPlan         bool
-	flagMemoryOff    bool
-	flagWebSearch    bool
-	flagLSP          string
-	flagSystem       string
-	flagTools        string
-	flagPprof        string
-	flagPprofPort    string
-	flagMetrics      bool
-	flagMetricsPort  string
-	flagCPUProfile   string
-	flagTraceHTTP    bool
-	flagA2AAddr      string
-	flagA2AReadyAddr string
+	flagContinue  bool
+	flagInsecure  bool
+	flagCACert    string
+	flagSmol      bool
+	flagSlow      bool
+	flagPlan      bool
+	flagMemoryOff bool
+	flagWebSearch bool
+	flagLSP       string
+	flagSystem    string
+	flagTools     string
+	// flagMaxSteps overrides config maxSteps: model calls one user input may
+	// use. 0 keeps the configured value; negative is unlimited.
+	flagMaxSteps int
+	// flagBackgroundTimeout bounds print/JSON mode's wait for background
+	// subagents; 0 uses the subagent absolute timeout.
+	flagBackgroundTimeout time.Duration
+	flagPprof             string
+	flagPprofPort         string
+	flagMetrics           bool
+	flagMetricsPort       string
+	flagCPUProfile        string
+	flagTraceHTTP         bool
+	flagA2AAddr           string
+	flagA2AReadyAddr      string
 
 	// lastSessionFile persists the last session start metadata across invocations.
 	// Used to detect rapid restart loops (e.g. print mode crashes).
@@ -235,6 +239,8 @@ Set a default in ~/.pi-go/config.json so --model is only needed to deviate;
 	cmd.Flags().BoolVar(&flagSlow, "slow", false, "Use the slow role (powerful model)")
 	cmd.Flags().BoolVar(&flagPlan, "plan", false, "Use the plan role (planning model)")
 	cmd.Flags().StringVar(&flagSystem, "system", "", "System instruction (overrides default)")
+	cmd.Flags().DurationVar(&flagBackgroundTimeout, "background-timeout", 0, "Print and JSON modes: how long to wait for background subagents after the turn ends before stopping them (0: the subagent absolute timeout, 20m)")
+	cmd.Flags().IntVar(&flagMaxSteps, "max-steps", 0, "Model calls one user input may use before the model is asked to report and its tool calls are dropped (0: config maxSteps, default 100; negative: unlimited)")
 	cmd.Flags().StringVar(&flagTools, "tools", "", "Comma-separated allow-list of tools for print/json runs (e.g. \"read,grep,find\"; \"none\" for no tools). A trailing * matches a prefix. Subagents are started with the list from their agent definition")
 	cmd.Flags().StringArrayVar(&flagHeaders, "header", nil, "Extra HTTP header for LLM requests (key=value, repeatable)")
 	// Allow bare --header so a following flag is not consumed as a header value.
@@ -685,8 +691,12 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		// delivered after the TUI has claimed the notice sink. Started out
 		// here it would race the sink installation and could still land on
 		// os.Stderr, in the middle of the painted frame.
+		// SIGTERM and SIGHUP end the TUI cleanly, so its cleanup stops the
+		// bash processes and background subagents.
+		ictx, stopSignals := notifyTerminate(cmd.Context())
+		defer stopSignals()
 		return runInteractive(
-			cmd.Context(),
+			ictx,
 			runtime.cfg,
 			runtime.llm,
 			runtime.info,
@@ -829,11 +839,17 @@ func runNonInteractive(
 	// installed every call they enable fails, so appinit advertises them only
 	// when a server exists and only as much surface as the mode asks for. The
 	// after-tool stage stays wired either way; it is free when no server starts.
+	sessionsPath, sessionSvc, err := openSessionService()
+	if err != nil {
+		return err
+	}
 	built, err := appinit.Build(appinit.Options{
 		Config:         cfg,
 		Provider:       info.Provider,
 		Sandbox:        runtime.sandbox,
 		BashSup:        runtime.bashSup,
+		Sessions:       sessionSvc,
+		MaxSteps:       flagMaxSteps,
 		WebSearch:      flagWebSearch,
 		Orchestrator:   orch,
 		AgentEvent:     runtime.agentEventCB,
@@ -850,6 +866,11 @@ func runNonInteractive(
 	if err != nil {
 		return err
 	}
+	// Every exit path kills the background subagents' process groups.
+	if built.Background != nil {
+		defer built.Background.Shutdown()
+	}
+	built.Run.BackgroundWait = flagBackgroundTimeout
 	coreTools, allToolsets := built.Tools, built.Toolsets
 	beforeCBs, afterCBs := built.BeforeTool, built.AfterTool
 	llmBefore, llmAfter := built.BeforeModel, built.AfterModel
@@ -857,11 +878,6 @@ func runNonInteractive(
 
 	loadNonInteractiveSkills(mode)
 	instruction += memoryInstructionContext(parentCtx, memStore, cfg, cwd)
-
-	sessionsPath, sessionSvc, err := openSessionService()
-	if err != nil {
-		return err
-	}
 
 	// Gemini search grounding. Always on for the Gemini provider; kill
 	// switch via PI_NO_GROUNDING=1 (propagates to subagent pi processes via
@@ -924,7 +940,7 @@ func runNonInteractive(
 		return fmt.Errorf("creating agent: %w", err)
 	}
 
-	ctx, stop := signal.NotifyContext(parentCtx, os.Interrupt)
+	ctx, stop := notifyShutdown(parentCtx)
 	defer stop()
 
 	sessionID, err := resolveSessionID(ctx, ag, sessionSvc)
@@ -935,7 +951,7 @@ func runNonInteractive(
 	// Two-stage auto-compaction: shed superseded tool results at the lower
 	// threshold, summarize at the upper one. Installed as a pre-turn hook so it
 	// only ever rewrites history between turns.
-	if hook := autocompact.BuildHook(autocompact.Deps{
+	compactDeps := autocompact.Deps{
 		SessionSvc:    sessionSvc,
 		Tracker:       tokenTracker,
 		Deduper:       resultDeduper,
@@ -943,9 +959,12 @@ func runNonInteractive(
 		Log:           sessionLog,
 		SummarizerLLM: llm,
 		Notify:        func(msg string) { fmt.Fprintf(os.Stderr, "pi-go: %s\n", msg) },
-	}); hook != nil {
+	}
+	if hook := autocompact.BuildHook(compactDeps); hook != nil {
 		ag.SetPreTurnHook(hook)
 	}
+	// A context overflow mid-run compacts once and resumes (run session).
+	built.Run.Compact = autocompact.ForceCompact(compactDeps)
 
 	// Capture ACP subagent events (claude, gemini) under the session dir.
 	orch.SetACPLogPath(filepath.Join(sessionsPath, sessionID, "acp.jsonl"))
@@ -956,7 +975,7 @@ func runNonInteractive(
 	}
 
 	sessionLog.SessionStart(sessionID, llm.Name(), info.Provider, provider.BackendName(info, config.APIKeys()[info.Provider], info.BaseURL), info.BaseURL, mode)
-	return dispatchMode(ctx, mode, prompt, ag, sessionID, sessionLog, llm.Name(), cfg, tokenTracker, info.Provider)
+	return dispatchMode(ctx, mode, prompt, ag, sessionID, sessionLog, llm.Name(), cfg, tokenTracker, info.Provider, built.Run)
 }
 
 // restrictTools applies a --tools allow-list. An empty list restricts nothing.
@@ -1145,7 +1164,7 @@ func resolveSessionID(ctx context.Context, ag *agent.Agent, sessionSvc *pisessio
 //     integration. This was spelled "rpc" before the rename.
 //   - "rpc": the stdio NDJSON protocol that `pi-acp` drives, wire-compatible
 //     with upstream pi's `--mode rpc`.
-func dispatchMode(ctx context.Context, mode, prompt string, ag *agent.Agent, sessionID string, sessionLog *logger.Logger, modelName string, cfg config.Config, tokenTracker *guardrail.Tracker, providerName string) error {
+func dispatchMode(ctx context.Context, mode, prompt string, ag *agent.Agent, sessionID string, sessionLog *logger.Logger, modelName string, cfg config.Config, tokenTracker *guardrail.Tracker, providerName string, rd *appinit.RunDeps) error {
 	// Pre-rename spelling: `--mode rpc --socket <path>` meant the Unix socket
 	// server. Honor it with a warning rather than silently starting the
 	// stdio server and leaving the caller's socket client hanging.
@@ -1158,11 +1177,40 @@ func dispatchMode(ctx context.Context, mode, prompt string, ag *agent.Agent, ses
 		return jsonrpc.NewServer(jsonrpc.Config{
 			Agent:      ag,
 			SocketPath: flagSocket,
+			PromptPrefix: func() string {
+				if rd == nil || rd.Background == nil {
+					return ""
+				}
+				return run.FormatHeldBackground(rd.Background.DrainHeld())
+			},
+			NewSession: func(id string) (*run.Session, error) {
+				sess, err := rd.NewSession(ag, id)
+				if err == nil && rd != nil && rd.Background != nil {
+					// One registry serves the process, so results go to the
+					// most recently opened session. A session ends with its
+					// prompt: a result that finishes later is refused by the
+					// sink, held, and prefixed to the next prompt.
+					rd.Background.SetSink(run.BackgroundSink(sess))
+				}
+				return sess, err
+			},
 		}).Run(ctx)
 	}
 	if mode == "rpc" {
+		var sess *run.Session
+		if rd != nil {
+			var err error
+			if sess, err = rd.NewSession(ag, sessionID); err != nil {
+				return fmt.Errorf("starting run session: %w", err)
+			}
+			defer sess.Stop(run.StopShutdown)
+			if rd.Background != nil {
+				rd.Background.SetSink(run.BackgroundSink(sess))
+			}
+		}
 		return pirpc.NewServer(pirpc.Config{
 			Agent:     ag,
+			Session:   sess,
 			SessionID: sessionID,
 			In:        os.Stdin,
 			Out:       os.Stdout,
@@ -1178,9 +1226,9 @@ func dispatchMode(ctx context.Context, mode, prompt string, ag *agent.Agent, ses
 		return nil
 	}
 	if mode == "json" {
-		return runJSON(ctx, ag, sessionID, prompt, sessionLog, modelName, providerName)
+		return runJSON(ctx, ag, sessionID, prompt, sessionLog, modelName, providerName, rd)
 	}
-	return runPrint(ctx, ag, sessionID, prompt, sessionLog, providerName)
+	return runPrint(ctx, ag, sessionID, prompt, sessionLog, providerName, rd)
 }
 
 // memoryEnabled reports whether the observation memory subsystem is on.
@@ -1504,6 +1552,20 @@ func formatPrintToolDone(name string) string {
 	return fmt.Sprintf("%s✅ ✓ tool: %s done%s\n", printToolDoneColor, name, printToolReset)
 }
 
+// formatPrintToolResult is the status line for a finished call: "done", or
+// "denied" / "failed" when the result is an error, so a call the permission
+// policy refused is not reported as done.
+func formatPrintToolResult(name string, resp map[string]any) string {
+	if _, isErr := resp["error"]; !isErr {
+		return formatPrintToolDone(name)
+	}
+	word := "failed"
+	if resp["kind"] == "permission_denied" {
+		word = "denied"
+	}
+	return fmt.Sprintf("%s✗ tool: %s %s%s\n", printToolDimColor, name, word, printToolReset)
+}
+
 func formatPrintSkillLoad(count int, err error) string {
 	if err != nil {
 		return fmt.Sprintf("%s⚠ skills: failed%s\n", printToolDimColor, printToolReset)
@@ -1513,7 +1575,7 @@ func formatPrintSkillLoad(count int, err error) string {
 
 // runPrint runs the agent and prints text responses to stdout.
 // Tool calls are shown as status lines on stderr.
-func runPrint(ctx context.Context, ag *agent.Agent, sessionID, prompt string, log *logger.Logger, providerName string) error {
+func runPrint(ctx context.Context, ag *agent.Agent, sessionID, prompt string, log *logger.Logger, providerName string, rd *appinit.RunDeps) error {
 	ctx, span := otel.Tracer("pi-go").Start(ctx, "agent.prompt")
 	defer span.End()
 	span.SetAttributes(otel.AttributeInt("prompt.length", len(prompt)))
@@ -1526,44 +1588,60 @@ func runPrint(ctx context.Context, ag *agent.Agent, sessionID, prompt string, lo
 	if title := derivePrintTitle(prompt); title != "" {
 		_ = ag.SetSessionTitle(sessionID, title)
 	}
-	retryCfg := agent.DefaultRetryConfig()
-	// Say when a request is being re-sent, so a backoff pause is not mistaken
-	// for a hung run. stderr keeps it out of the captured reply.
-	ctx = retry.WithNotifier(ctx, func(a retry.Attempt) {
-		fmt.Fprintln(os.Stderr, a.String())
-	})
+	turn, err := startOneShot(ctx, rd, ag, sessionID, prompt)
+	if err != nil {
+		return fmt.Errorf("agent run: %w", err)
+	}
+	defer turn.Close()
+
 	// GroundingMetadata repeats on every chunk of the response it grounds;
 	// report each search once.
 	groundedSeen := map[string]bool{}
 	// SSE delivers the reply as deltas and then once more as an aggregate;
 	// without this the whole answer prints twice.
 	var dedup agent.StreamDedup
-	for ev, err := range agent.WithRetryContext(ctx, retryCfg, func() iter.Seq2[*session.Event, error] {
-		return ag.RunStreaming(ctx, sessionID, prompt)
-	}) {
-		if err != nil {
-			if ctx.Err() != nil {
+events:
+	for ev := range turn.Events {
+		// Notices (a retry, a loop recovery, a truncation, the step budget)
+		// go to stderr, so they stay out of the captured reply.
+		if text, ok := run.NoticeText(ev); ok {
+			log.Info(text)
+			fmt.Fprintln(os.Stderr, text)
+			continue
+		}
+		switch ev.Kind {
+		case run.KindEvent:
+			if ev.Session.Content == nil && ev.Session.GroundingMetadata == nil {
+				continue
+			}
+			printGroundingEvent(ev.Session, providerName, groundedSeen, log)
+			if ev.Session.Content == nil {
+				continue
+			}
+			dedup.BeginEvent(ev.Session)
+			printEventParts(ev.Session, &dedup, log)
+		case run.KindTurnEnd:
+			if ev.Outcome == run.OutcomeStopped {
 				fmt.Fprintln(os.Stderr, "\ninterrupted")
 				return nil
 			}
-			log.Error(err.Error())
-			return fmt.Errorf("agent run: %w", err)
+			if err := turnError(ev); err != nil {
+				log.Error(err.Error())
+				return fmt.Errorf("agent run: %w", err)
+			}
+			follows, note := turn.more(ctx)
+			if note != "" {
+				log.Info(note)
+				fmt.Fprintln(os.Stderr, note)
+			}
+			if !follows {
+				break events
+			}
 		}
-		if ev == nil {
-			continue
-		}
-		printGroundingEvent(ev, providerName, groundedSeen, log)
-		// Without this, a provider failure exits 0 having printed nothing.
-		// See agent.EventError.
-		if evErr := agent.EventError(ev); evErr != nil {
-			log.Error(evErr.Error())
-			return fmt.Errorf("agent run: %w", evErr)
-		}
-		if ev.Content == nil {
-			continue
-		}
-		dedup.BeginEvent(ev)
-		printEventParts(ev, &dedup, log)
+	}
+	if ctx.Err() != nil {
+		fmt.Fprintln(os.Stderr, "\ninterrupted")
+		return nil
 	}
 	fmt.Println()
 	return nil
@@ -1621,7 +1699,7 @@ func printEventParts(ev *session.Event, dedup *agent.StreamDedup, log *logger.Lo
 			log.ToolCall(ev.Author, part.FunctionCall.Name, part.FunctionCall.Args)
 		}
 		if part.FunctionResponse != nil {
-			fmt.Fprint(os.Stderr, formatPrintToolDone(part.FunctionResponse.Name))
+			fmt.Fprint(os.Stderr, formatPrintToolResult(part.FunctionResponse.Name, part.FunctionResponse.Response))
 			log.ToolResult(ev.Author, part.FunctionResponse.Name, fmt.Sprintf("%v", part.FunctionResponse.Response))
 		}
 	}
@@ -1666,7 +1744,7 @@ type jsonUsage struct {
 // Events: message_start (once), text_delta (one per sentence, or per text chunk
 // under --json-deltas full), tool_call, tool_result, message_end (once, carrying
 // the run's token usage when the provider reported any).
-func runJSON(ctx context.Context, ag *agent.Agent, sessionID, prompt string, log *logger.Logger, modelName, providerName string) error {
+func runJSON(ctx context.Context, ag *agent.Agent, sessionID, prompt string, log *logger.Logger, modelName, providerName string, rd *appinit.RunDeps) error {
 	usage := &usageAccumulator{model: modelName, provider: providerName}
 	log.UserMessage(prompt)
 	// Auto-set the session title for JSON mode too. The first jsonEvent
@@ -1680,59 +1758,71 @@ func runJSON(ctx context.Context, ag *agent.Agent, sessionID, prompt string, log
 		return err
 	}
 	em := newJSONEmitter(json.NewEncoder(os.Stdout), log, raw)
+	turn, err := startOneShot(ctx, rd, ag, sessionID, prompt)
+	if err != nil {
+		return fmt.Errorf("agent run: %w", err)
+	}
+	defer turn.Close()
+
 	started := false
 	// SSE delivers the reply as deltas and then once more as an aggregate;
 	// without this every text_delta is emitted twice.
 	var dedup agent.StreamDedup
-
-	retryCfg := agent.DefaultRetryConfig()
-	for ev, err := range agent.WithRetryContext(ctx, retryCfg, func() iter.Seq2[*session.Event, error] {
-		return ag.RunStreaming(ctx, sessionID, prompt)
-	}) {
-		if err != nil {
-			if ctx.Err() != nil {
+events:
+	for ev := range turn.Events {
+		// Notices go to stderr: the JSON event stream keeps its schema.
+		if text, ok := run.NoticeText(ev); ok {
+			log.Info(text)
+			fmt.Fprintln(os.Stderr, text)
+			continue
+		}
+		switch ev.Kind {
+		case run.KindEvent:
+			// Usage is recorded before the content checks below: the aggregate
+			// response that carries it can arrive with a nil Content, and skipping
+			// it there would lose the run's token count entirely.
+			usage.add(ev.Session)
+			if ev.Session.Content == nil {
+				continue
+			}
+			// Emit message_start on the first event from the assistant.
+			if !started {
+				em.emit(jsonEvent{
+					Type:      "message_start",
+					Agent:     ev.Session.Author,
+					Role:      ev.Session.Content.Role,
+					SessionID: sessionID,
+				})
+				started = true
+			}
+			dedup.BeginEvent(ev.Session)
+			em.parts(ev.Session, &dedup)
+		case run.KindTurnEnd:
+			if ev.Outcome == run.OutcomeStopped {
 				em.flush()
 				em.emit(jsonEvent{Type: "message_end", Usage: usage.snapshot()})
 				return nil
 			}
-			log.Error(err.Error())
-			return fmt.Errorf("agent run: %w", err)
+			if err := turnError(ev); err != nil {
+				log.Error(err.Error())
+				// Emit failures as an explicit `error` event so consumers can
+				// tell a failed run from an empty one.
+				em.flush()
+				em.emit(jsonEvent{Type: "error", Error: err.Error()})
+				return fmt.Errorf("agent run: %w", err)
+			}
+			follows, note := turn.more(ctx)
+			if note != "" {
+				log.Info(note)
+				fmt.Fprintln(os.Stderr, note)
+			}
+			if !follows {
+				break events
+			}
 		}
-		if ev == nil {
-			continue
-		}
-		// Usage is recorded before the content checks below: the aggregate
-		// response that carries it can arrive with a nil Content, and skipping
-		// it there would lose the run's token count entirely.
-		usage.add(ev)
-		// Emit provider failures as an explicit `error` event so consumers can
-		// tell a failed run from an empty one. See agent.EventError.
-		if evErr := agent.EventError(ev); evErr != nil {
-			log.Error(evErr.Error())
-			em.flush()
-			em.emit(jsonEvent{Type: "error", Agent: ev.Author, Error: evErr.Error()})
-			return fmt.Errorf("agent run: %w", evErr)
-		}
-		if ev.Content == nil {
-			continue
-		}
-
-		// Emit message_start on the first event from the assistant.
-		if !started {
-			em.emit(jsonEvent{
-				Type:      "message_start",
-				Agent:     ev.Author,
-				Role:      ev.Content.Role,
-				SessionID: sessionID,
-			})
-			started = true
-		}
-
-		dedup.BeginEvent(ev)
-		em.parts(ev, &dedup)
 	}
 	em.flush()
-	if !started {
+	if !started && ctx.Err() == nil {
 		const warn = "pi-go: warning: no assistant events received before message_end"
 		fmt.Fprintln(os.Stderr, warn)
 		log.Error(warn)

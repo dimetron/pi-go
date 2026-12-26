@@ -228,10 +228,14 @@ func TestRunAgentLoop_WarnsOnTruncatedTurn(t *testing.T) {
 		t.Fatal("runAgentLoop did not terminate")
 	}
 
-	if len(warnings) != 1 {
-		t.Fatalf("got %d truncation warnings, want exactly 1: %v", len(warnings), warnings)
+	// The run session continues a truncated reply once and says so, then
+	// stops with a second note when it is cut off again.
+	if len(warnings) != 2 {
+		t.Fatalf("got %d truncation warnings, want 2 (continue, then stop): %v", len(warnings), warnings)
 	}
-	if !strings.Contains(warnings[0], "truncated") {
-		t.Errorf("warning = %q, want it to say the reply was truncated", warnings[0])
+	for _, w := range warnings {
+		if !strings.Contains(w, "cut off at the output limit") {
+			t.Errorf("warning = %q, want it to say the reply was cut off", w)
+		}
 	}
 }

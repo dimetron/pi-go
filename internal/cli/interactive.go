@@ -19,6 +19,7 @@ import (
 	"github.com/dimetron/pi-go/internal/agent"
 	"github.com/dimetron/pi-go/internal/appinit"
 	"github.com/dimetron/pi-go/internal/autocompact"
+	"github.com/dimetron/pi-go/internal/checkpoint"
 	"github.com/dimetron/pi-go/internal/config"
 	"github.com/dimetron/pi-go/internal/extension"
 	"github.com/dimetron/pi-go/internal/guardrail"
@@ -45,6 +46,11 @@ type initResources struct {
 	stdLog     *logger.StdLog // detached before sessionLog closes
 	sessionID  string         // captured for resume hint on exit
 	bashSup    *tools.BashSupervisor
+	// background owns background subagent runs; Shutdown kills every child.
+	background *tools.BackgroundRegistry
+	// approvals is closed first on cleanup, so a tool call waiting on a
+	// permission prompt is refused instead of hanging the shutdown.
+	approvals *tui.Approvals
 	// goalTool is the shared goal_complete controller. Held here between the tool
 	// set being built and the InitResult handing it to the TUI, which is the only
 	// side that knows which cycle is running.
@@ -59,6 +65,9 @@ type initResources struct {
 }
 
 func (r *initResources) cleanup() {
+	if r.approvals != nil {
+		r.approvals.Close()
+	}
 	// Stop backgrounded shell commands first. Nothing else owns them, so a
 	// command still running when the session ends is a leaked process — the
 	// exact failure this supervisor was introduced to prevent.
@@ -97,6 +106,9 @@ func (r *initResources) cleanup() {
 	}
 	if r.lspMgr != nil {
 		r.lspMgr.Shutdown()
+	}
+	if r.background != nil {
+		r.background.Shutdown()
 	}
 	if r.orch != nil {
 		r.orch.Shutdown()
@@ -289,11 +301,30 @@ func deferredInit(
 	if memStore != nil {
 		memToolStore = memStore
 	}
+	sessionsPath, sessionSvc, err := openSessionService()
+	if err != nil {
+		fail(err)
+		return
+	}
+	// Permission "ask" rules prompt in the transcript. permLog is attached once
+	// the session log exists; before that diagnostics are dropped (stderr is the
+	// TUI's screen).
+	approvals := tui.NewApprovals()
+	res.approvals = approvals
+	var permLog *logger.Logger
 	built, err := appinit.Build(appinit.Options{
+		Approver: approvals,
+		Logf: func(format string, args ...any) {
+			if permLog != nil {
+				permLog.Info(fmt.Sprintf(format, args...))
+			}
+		},
 		Config:         cfg,
 		Provider:       providerName,
 		Sandbox:        sandbox,
 		BashSup:        bashSup,
+		Sessions:       sessionSvc,
+		MaxSteps:       flagMaxSteps,
 		WebSearch:      flagWebSearch,
 		CoreOptions:    coreOpts,
 		Orchestrator:   orch,
@@ -311,6 +342,13 @@ func deferredInit(
 		return
 	}
 	coreTools := built.Tools
+	// Finished background subagents reach the TUI through a channel; the TUI
+	// turns each into a follow-up on whichever run session is current.
+	bgSink, bgCh := tui.NewBackgroundSink()
+	if built.Background != nil {
+		built.Background.SetSink(bgSink)
+		res.background = built.Background
+	}
 
 	// Build system instruction. The parts are kept so the context gauge can
 	// attribute overhead to each section; composing them here is what keeps the
@@ -319,13 +357,6 @@ func deferredInit(
 	instruction := instructionParts.String()
 
 	cbs := built.Callbacks
-
-	// Session service.
-	sessionsPath, sessionSvc, err := openSessionService()
-	if err != nil {
-		fail(err)
-		return
-	}
 
 	mcpToolsets := built.Toolsets
 	// Gemini search grounding (see agent.GeminiGroundingTool doc).
@@ -359,6 +390,7 @@ func deferredInit(
 	sessionLog, logErr := logger.New()
 	if logErr == nil {
 		res.sessionLog = sessionLog
+		permLog = sessionLog
 		res.stdLog.Attach(sessionLog)
 		// --trace-http entries are dropped until the log file exists; the
 		// transport is built before this point. See the matching note in
@@ -398,7 +430,7 @@ func deferredInit(
 	// only ever rewritten between turns. It shares the caller's notice channel
 	// — a buffered, non-blocking send, so a compaction notice never blocks the
 	// turn if the TUI is momentarily busy.
-	if hook := autocompact.BuildHook(autocompact.Deps{
+	compactDeps := autocompact.Deps{
 		SessionSvc:    sessionSvc,
 		Tracker:       tokenTracker,
 		Deduper:       cbs.Deduper,
@@ -411,9 +443,12 @@ func deferredInit(
 			default:
 			}
 		},
-	}); hook != nil {
+	}
+	if hook := autocompact.BuildHook(compactDeps); hook != nil {
 		ag.SetPreTurnHook(hook)
 	}
+	// A context overflow mid-run compacts once and resumes (run session).
+	built.Run.Compact = autocompact.ForceCompact(compactDeps)
 
 	// Capture ACP subagent events (claude, gemini) under the session dir.
 	res.orch.SetACPLogPath(filepath.Join(sessionsPath, sessionID, "acp.jsonl"))
@@ -423,6 +458,15 @@ func deferredInit(
 	if logErr == nil {
 		sessionLog.SessionStart(sessionID, llm.Name(), providerName, provider.BackendName(provider.Info{Provider: providerName}, config.APIKeys()[providerName], baseURL), baseURL, "interactive")
 	}
+
+	// File checkpoints, one per user turn, back /undo. Off (with one notice)
+	// when the project is unsuitable.
+	checkpoints := openCheckpoints(ctx, filepath.Join(sessionsPath, sessionID), cwd, func(msg string) {
+		select {
+		case noticeCh <- msg:
+		default:
+		}
+	})
 
 	// Commit message function.
 	commitMsgFn := buildCommitMsgFunc(ctx, cfg)
@@ -434,6 +478,7 @@ func deferredInit(
 		Done: true,
 		Result: &tui.InitResult{
 			Agent:             ag,
+			Run:               built.Run,
 			SessionID:         sessionID,
 			SessionTitle:      defaultTitle,
 			Resumed:           resumed,
@@ -456,6 +501,9 @@ func deferredInit(
 			BaseInstruction: instruction,
 			MCPToolsets:     ps.mcpToolsets,
 			MCPServers:      buildMCPServerConfigs(cfg),
+			Approvals:       approvals,
+			Checkpoints:     checkpoints,
+			BackgroundCh:    bgCh,
 		},
 	}
 
@@ -1140,4 +1188,20 @@ func planAutoFixEnabled(cfg config.Config) bool {
 		return true
 	}
 	return *cfg.PlanAutoFix
+}
+
+// openCheckpoints opens the checkpoint store for a session directory. A project
+// that cannot be checkpointed (home or root directory, no git, too large)
+// yields nil and one notice; the session runs without /undo.
+func openCheckpoints(ctx context.Context, sessionDir, project string, notify func(string)) *checkpoint.Store {
+	store, err := checkpoint.Open(ctx, checkpoint.Config{SessionDir: sessionDir, Project: project})
+	if err == nil {
+		return store
+	}
+	if d, ok := checkpoint.Disabled(err); ok {
+		notify(d.Error() + " (/undo is unavailable)")
+	} else {
+		notify("checkpoints unavailable: " + err.Error() + " (/undo is unavailable)")
+	}
+	return nil
 }

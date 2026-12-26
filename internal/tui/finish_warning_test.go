@@ -24,8 +24,8 @@ func TestFinishWarning(t *testing.T) {
 		{"normal stop", finishEvent(genai.FinishReasonStop, false, nil), ""},
 		{"max tokens has its own warning", finishEvent(genai.FinishReasonMaxTokens, false, nil), ""},
 		{"partial ignored", finishEvent(genai.FinishReasonSafety, true, nil), ""},
-		{"refusal with details", finishEvent(genai.FinishReasonSafety, false, map[string]any{
-			provider.MetaStopReason: "refusal", provider.MetaStopDetails: "cyber: not allowed"}), "refused this request. cyber: not allowed"},
+		// A refusal is reported by the run session (run.KindRefused), not here.
+		{"refusal is the session's", finishEvent(genai.FinishReasonSafety, false, map[string]any{provider.MetaStopReason: "refusal"}), ""},
 		{"pause_turn", finishEvent(genai.FinishReasonContinuation, false, map[string]any{provider.MetaStopReason: "pause_turn"}), "pause_turn"},
 		{"schema failure", finishEvent(genai.FinishReasonMalformedResponse, false, map[string]any{provider.MetaStopReason: "schema_enforcement_failed"}), "schema_enforcement_failed"},
 		{"unknown reason", finishEvent(genai.FinishReasonOther, false, map[string]any{provider.MetaStopReason: "weird"}), "unrecognized reason: weird"},

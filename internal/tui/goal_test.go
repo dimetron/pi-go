@@ -360,14 +360,6 @@ func TestContinueGoalLoop_Refusals(t *testing.T) {
 			t.Fatal("continueGoalLoop restarted a loop the user stopped")
 		}
 	})
-	t.Run("steered turn", func(t *testing.T) {
-		m := goalTestModel(t, pisession.GoalStatusActive)
-		m.goal.Turn = 1
-		m.steering = true
-		if _, cmd := m.continueGoalLoop(nil); cmd != nil {
-			t.Fatal("continueGoalLoop restarted a turn the user steered")
-		}
-	})
 	t.Run("manual turn", func(t *testing.T) {
 		m := goalTestModel(t, pisession.GoalStatusActive)
 		m.goal.Turn = 0

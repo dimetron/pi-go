@@ -17,10 +17,12 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/dimetron/pi-go/internal/agent"
 	"github.com/dimetron/pi-go/internal/auth"
 	"github.com/dimetron/pi-go/internal/config"
 	"github.com/dimetron/pi-go/internal/extension"
 	"github.com/dimetron/pi-go/internal/palace"
+	"github.com/dimetron/pi-go/internal/run"
 	pisession "github.com/dimetron/pi-go/internal/session"
 	"github.com/dimetron/pi-go/internal/sop"
 	"github.com/dimetron/pi-go/internal/subagent"
@@ -94,11 +96,10 @@ type model struct {
 	agentCancel    context.CancelFunc // cancels the active agent response without quitting the TUI
 	pendingPrompts []queuedPrompt     // prompts submitted while a response is active
 
-	// steering marks the current turn as replaced by a steer rather than
-	// stopped. The turn still ends with context.Canceled — that is the only
-	// thing cancellation can produce — but a steer is not a failure, so the
-	// error is not printed and no Ctrl+R retry is offered for it.
-	steering bool
+	// runSess is the run session turns are submitted to; see runSession.
+	runSess      *run.Session
+	runSessAgent *agent.Agent
+	runSessID    string
 
 	// The prompt of the most recent turn, kept so a turn that failed can be
 	// re-sent without retyping it. lastPromptFailed marks it as worth offering:
@@ -185,6 +186,14 @@ type model struct {
 
 	// Commit flow state.
 	commit *commitState
+
+	// approval is the permission question awaiting a key; undo is a /undo
+	// awaiting confirmation; cp takes the per-turn file checkpoints.
+	approval *approvalAsk
+	undo     *undoState
+	cp       *checkpointer
+	// pendingNote is told to the model with the next prompt (after /undo).
+	pendingNote string
 
 	// Login flow state.
 	login *loginState
@@ -925,6 +934,7 @@ func Run(ctx context.Context, cfg Config) error {
 	opts, releaseInput := withTTYInput(opts)
 	p := tea.NewProgram(&m, opts...)
 	_, err := p.Run()
+	m.stopRunSession()
 	releaseInput()
 	drainTerminalResponses()
 	if m.initErr != nil {
@@ -973,7 +983,8 @@ func (m *model) Init() tea.Cmd {
 	if m.cfg.SystemNoticeCh != nil {
 		cmds = append(cmds, waitForSystemNotice(m.cfg.SystemNoticeCh))
 	}
-	cmds = append(cmds, memoryTickCmd(m.cwd()), requestBg)
+	cmds = append(cmds, memoryTickCmd(m.cwd()), requestBg,
+		waitForApproval(m.cfg.Approvals), waitForBackground(m.cfg.BackgroundCh))
 	return tea.Batch(cmds...)
 }
 
@@ -1224,8 +1235,23 @@ func (m *model) updateAgentStream(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	case agentWarningMsg:
 		model, cmd := m.handleAgentWarning(msg)
 		return model, cmd, true
+	case agentInputMsg:
+		model, cmd := m.handleAgentInput(msg)
+		return model, cmd, true
 	case agentUsageMsg:
 		model, cmd := m.handleAgentUsage(msg)
+		return model, cmd, true
+	case approvalAskMsg:
+		model, cmd := m.handleApprovalAsk(msg)
+		return model, cmd, true
+	case undoPreviewMsg:
+		model, cmd := m.handleUndoPreview(msg)
+		return model, cmd, true
+	case undoDoneMsg:
+		model, cmd := m.handleUndoDone(msg)
+		return model, cmd, true
+	case backgroundMsg:
+		model, cmd := m.handleBackground(msg)
 		return model, cmd, true
 	case systemNoticeMsg:
 		// AppendNotice, not a bare append: a notice carries role "assistant",
@@ -1524,6 +1550,8 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	// Overlays get first refusal, even while the agent runs.
 	for _, handle := range []keyHandler{
+		m.handleApprovalKey,
+		m.handleUndoKey,
 		m.handleCommitKey,
 		m.handleLoginKey,
 		m.handleSkillCreateKey,
@@ -2952,6 +2980,7 @@ func (m *model) handleInitEvent(msg initEventMsg) (tea.Model, tea.Cmd) {
 
 		r := ev.Result
 		m.cfg.Agent = r.Agent
+		m.cfg.Run = r.Run
 		m.cfg.SessionID = r.SessionID
 		// Seed the terminal window/tab title with the default (git repo / CWD
 		// basename) so the OSC 0 sequence on the next frame already carries a
@@ -2993,6 +3022,9 @@ func (m *model) handleInitEvent(msg initEventMsg) (tea.Model, tea.Cmd) {
 		m.cfg.BaseInstruction = r.BaseInstruction
 		m.cfg.MCPToolsets = r.MCPToolsets
 		m.cfg.MCPServers = r.MCPServers
+		m.cfg.Approvals = r.Approvals
+		m.cfg.Checkpoints = r.Checkpoints
+		m.cfg.BackgroundCh = r.BackgroundCh
 
 		// Update input model with loaded skills.
 		m.inputModel.Skills = r.Skills
@@ -3013,6 +3045,7 @@ func (m *model) handleInitEvent(msg initEventMsg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, waitForSystemNotice(r.SystemNoticeCh))
 		}
 		cmds = append(cmds, memoryTickCmd(m.cwd()))
+		cmds = append(cmds, waitForApproval(r.Approvals), waitForBackground(r.BackgroundCh))
 		return m, tea.Batch(cmds...)
 	}
 

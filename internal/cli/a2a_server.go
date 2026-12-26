@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
 
@@ -42,7 +41,7 @@ The server returns when the process receives SIGINT.`,
 }
 
 func runA2AServer(cmd *cobra.Command, _ []string) error {
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
+	ctx, stop := notifyShutdown(cmd.Context())
 	defer stop()
 
 	// Create error log file for a2a-server failures in $HOME/.pi-go/sessions/.

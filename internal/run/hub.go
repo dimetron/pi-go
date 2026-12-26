@@ -17,6 +17,11 @@ import (
 // maxParallelTools bounds a batch of read-only tool calls.
 const maxParallelTools = 8
 
+// truncationNote is appended to a reply cut off at the output limit, for the
+// model's history. Users are told by the KindTruncated notice, so the note is
+// withheld from the events the session forwards (see withoutNote).
+const truncationNote = "[The reply was cut off at the output limit; its tool call was not executed.]"
+
 // HubConfig configures a Hub.
 type HubConfig struct {
 	// Sessions is the session service the agent persists to. Steer messages
@@ -24,7 +29,14 @@ type HubConfig struct {
 	Sessions session.Service
 	// Effects classifies tools. Nil means DefaultEffects.
 	Effects EffectFunc
+	// CallEffects, when set, classifies a call by its arguments as well, for
+	// a tool whose effect depends on them (the subagent tool: read-only when
+	// the named agent cannot write). It replaces Effects.
+	CallEffects CallEffectFunc
 }
+
+// CallEffectFunc classifies one tool call by name and arguments.
+type CallEffectFunc func(toolName string, args map[string]any) Effect
 
 // Hub holds the model callbacks the run session depends on. One Hub serves any
 // number of sessions: all per-run state lives in a record keyed by session ID,
@@ -42,6 +54,10 @@ type Hub struct {
 func NewHub(cfg HubConfig) *Hub {
 	if cfg.Effects == nil {
 		cfg.Effects = DefaultEffects
+	}
+	if cfg.CallEffects == nil {
+		eff := cfg.Effects
+		cfg.CallEffects = func(name string, _ map[string]any) Effect { return eff(name) }
 	}
 	return &Hub{cfg: cfg, runs: make(map[string]*runState)}
 }
@@ -241,14 +257,14 @@ func (h *Hub) afterModel(st *runState, resp *model.LLMResponse) *model.LLMRespon
 	if resp.FinishReason == genai.FinishReasonMaxTokens && hasCalls {
 		st.mutates.Store(false)
 		out := stripCalls(resp)
-		out.Content.Parts = append(out.Content.Parts, &genai.Part{Text: "[The reply was cut off at the output limit; its tool call was not executed.]"})
+		out.Content.Parts = append(out.Content.Parts, &genai.Part{Text: truncationNote})
 		return out
 	}
 
 	mut := false
 	if hasCalls {
 		for _, p := range resp.Content.Parts {
-			if p.FunctionCall != nil && h.cfg.Effects(p.FunctionCall.Name) == Mutates {
+			if p.FunctionCall != nil && h.cfg.CallEffects(p.FunctionCall.Name, p.FunctionCall.Args) == Mutates {
 				mut = true
 			}
 		}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"iter"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -18,8 +17,8 @@ import (
 	"github.com/dimetron/pi-go/internal/extension"
 	"github.com/dimetron/pi-go/internal/logger"
 	"github.com/dimetron/pi-go/internal/otel"
+	"github.com/dimetron/pi-go/internal/permission"
 	"github.com/dimetron/pi-go/internal/provider"
-	"github.com/dimetron/pi-go/internal/retry"
 	agentrun "github.com/dimetron/pi-go/internal/run"
 	"github.com/dimetron/pi-go/internal/tools"
 )
@@ -107,6 +106,12 @@ type agentUsageMsg struct {
 // they are reading is not the whole reply.
 type agentWarningMsg struct{ text string }
 
+// agentInputMsg reports an input the run session started or took up after the
+// turn's own prompt: a steer that reached the model at its next step, or one
+// that found no next step and ran as an input of its own. The transcript shows
+// it as a user message followed by the reply it caused.
+type agentInputMsg struct{ text string }
+
 // agentSubEventMsg carries a streamed event from a running subagent to the TUI.
 type agentSubEventMsg struct {
 	agentID       string // which subagent
@@ -125,6 +130,7 @@ func (agentToolResultMsg) agentMsg() {}
 func (agentDoneMsg) agentMsg()       {}
 func (agentUsageMsg) agentMsg()      {}
 func (agentWarningMsg) agentMsg()    {}
+func (agentInputMsg) agentMsg()      {}
 func (agentSubEventMsg) agentMsg()   {}
 
 // addUsage folds one LLM response's usage block into a running per-turn total.
@@ -272,6 +278,7 @@ func waitForSubEvent(ch <-chan AgentSubEvent) tea.Cmd {
 // queued when the user pressed Esc would sit in pendingPrompts forever with an
 // idle UI and nothing left to start it.
 func (m *model) cancelAgent() tea.Cmd {
+	m.resolveApproval(permission.DenyOnce, "")
 	if m.agentCancel != nil {
 		m.agentCancel()
 		m.agentCancel = nil
@@ -290,7 +297,6 @@ func (m *model) cancelAgent() tea.Cmd {
 	// The turn is over, so a pending Esc confirmation no longer refers to
 	// anything. Leaving it armed would let one press interrupt the next turn.
 	m.escArmedUntil = time.Time{}
-	m.steering = false
 	m.statusModel.ActiveTool = ""
 	m.statusModel.ActiveTools = nil
 	m.chatModel.Streaming = ""
@@ -324,10 +330,14 @@ func (m *model) cancelAgent() tea.Cmd {
 	return cmd
 }
 
+func (m *model) newAgentCtx() (context.Context, context.CancelFunc) {
+	return context.WithCancel(m.ctx)
+}
+
 func (m *model) startAgentLoop(prompt string) tea.Cmd {
 	ch := make(chan agentMsg, 64)
 	m.agentCh = ch
-	agentCtx, agentCancel := context.WithCancel(m.ctx)
+	agentCtx, agentCancel := m.newAgentCtx()
 	m.agentCancel = agentCancel
 	go m.runAgentLoop(agentCtx, prompt, ch, m.agentRun())
 	return waitForAgent(m.agentCh)
@@ -352,6 +362,14 @@ type agentRunConfig struct {
 	agent     *agent.Agent
 	sessionID string
 	logger    *logger.Logger
+	// sess is the run session the turn is submitted to; nil when the model has
+	// no agent.
+	sess *agentrun.Session
+	// cp takes the pre-turn file checkpoint; nil when checkpoints are off.
+	cp *checkpointer
+	// synthetic marks a turn the TUI starts for a background subagent result:
+	// it is not a user turn, so it is neither checkpointed nor shown as input.
+	synthetic bool
 }
 
 func (m *model) agentRun() agentRunConfig {
@@ -359,6 +377,38 @@ func (m *model) agentRun() agentRunConfig {
 		agent:     m.cfg.Agent,
 		sessionID: m.cfg.SessionID,
 		logger:    m.cfg.Logger,
+		sess:      m.runSession(),
+		cp:        m.checkpointer(),
+	}
+}
+
+// runSession returns the run session for the current agent and session ID,
+// starting it on first use and again when either changed (/plan opens a new
+// session). The session owns retry, loop and overflow recovery, the step
+// budget and steering; the TUI renders its events. Call from the Update
+// goroutine only.
+func (m *model) runSession() *agentrun.Session {
+	if m.cfg.Agent == nil || m.cfg.SessionID == "" {
+		return nil
+	}
+	if m.runSess != nil && m.runSessAgent == m.cfg.Agent && m.runSessID == m.cfg.SessionID {
+		return m.runSess
+	}
+	m.stopRunSession()
+	sess, err := m.cfg.Run.NewSession(m.cfg.Agent, m.cfg.SessionID)
+	if err != nil {
+		m.cfg.Logger.Errorf("starting run session: %v", err)
+		return nil
+	}
+	m.runSess, m.runSessAgent, m.runSessID = sess, m.cfg.Agent, m.cfg.SessionID
+	return sess
+}
+
+// stopRunSession ends the run session, canceling anything it is running.
+func (m *model) stopRunSession() {
+	if m.runSess != nil {
+		m.runSess.Stop(agentrun.StopShutdown)
+		m.runSess = nil
 	}
 }
 
@@ -395,32 +445,55 @@ func (m *model) handleRetry() (tea.Model, tea.Cmd) {
 	return m.enqueuePrompt(m.lastPrompt, m.lastMentions)
 }
 
-// steerPrompt hands a submitted prompt to the running turn as a steer: it
-// cancels the turn's context so the model stops, and queues the text so the
-// canceled turn's own agentDoneMsg starts it as the next turn.
-//
-// Canceling without draining is the whole trick. cancelAgent (Esc) tears the
-// turn down from the UI side — it clears m.running and drains the channel, so
-// nothing that loop sends can land. Steering needs the opposite: the running
-// loop must stay the one that reports "done", because that report is what
-// starts the replacement through startNextPrompt. Draining here instead would
-// strand the replacement: it would have no signal left to start it.
+// steerPrompt hands a prompt typed during a turn to the run session as a steer:
+// it reaches the model at the turn's next step, and running tools are left to
+// finish. The transcript shows it when the model receives it (agentInputMsg).
+// A steer that finds no next step because the model was already answering runs
+// as the turn after.
 func (m *model) steerPrompt(text string, mentions []string) (tea.Model, tea.Cmd) {
-	// A full queue cannot take the replacement, so canceling would leave the
-	// user with a stopped turn and nowhere for the text to go. Refuse the
-	// steer and let the turn run on instead.
-	if len(m.pendingPrompts) >= maxPendingPrompts {
-		m.flash = "Prompt queue full"
+	sess := m.runSession()
+	if sess == nil {
+		// No session to steer: queue it behind the running turn instead.
+		return m.enqueuePrompt(text, mentions)
+	}
+	promptText := promptWithMentions(text, mentions)
+	if err := sess.Submit(agentrun.Input{Text: promptText}, agentrun.Steer); err != nil {
+		if errors.Is(err, agentrun.ErrQueueFull) {
+			m.flash = "Prompt queue full"
+		} else {
+			m.flash = "Could not steer: " + err.Error()
+		}
 		return m, nil
 	}
-	// Cancel only the turn context. m.agentCancel is left set so a later Esc
-	// still reaches this loop; handleAgentDone clears it when the turn ends.
-	if m.agentCancel != nil {
-		m.agentCancel()
-		m.agentCancel = nil
+	if m.cfg.Logger != nil {
+		m.cfg.Logger.UserMessage(promptText)
 	}
-	m.steering = true
-	return m.enqueuePrompt(text, mentions)
+	return m, nil
+}
+
+// promptWithMentions appends the referenced-file annotations for @mentions.
+func promptWithMentions(text string, mentions []string) string {
+	if len(mentions) == 0 {
+		return text
+	}
+	var refs strings.Builder
+	refs.WriteString(text)
+	refs.WriteString("\n")
+	for _, path := range mentions {
+		refs.WriteString("\n[Referenced file: ")
+		refs.WriteString(path)
+		refs.WriteString("]")
+	}
+	return refs.String()
+}
+
+// withoutMentions is the text the user typed, without the annotations
+// promptWithMentions added.
+func withoutMentions(prompt string) string {
+	if i := strings.Index(prompt, "\n\n[Referenced file: "); i >= 0 {
+		return prompt[:i]
+	}
+	return prompt
 }
 
 func (m *model) enqueuePrompt(text string, mentions []string) (tea.Model, tea.Cmd) {
@@ -441,7 +514,6 @@ func (m *model) startNextPrompt() (tea.Model, tea.Cmd) {
 	}
 	next := m.pendingPrompts[0]
 	m.pendingPrompts = m.pendingPrompts[1:]
-	m.steering = false
 	return m.submitQueuedPrompt(next)
 }
 
@@ -461,18 +533,7 @@ func (m *model) submitPrompt(text string, mentions []string) (tea.Model, tea.Cmd
 // what /retry replays.
 func (m *model) submit(text string, mentions []string, automatic bool) (tea.Model, tea.Cmd) {
 	// Append referenced file annotations for @mentions.
-	promptText := text
-	if len(mentions) > 0 {
-		var refs strings.Builder
-		refs.WriteString(text)
-		refs.WriteString("\n")
-		for _, path := range mentions {
-			refs.WriteString("\n[Referenced file: ")
-			refs.WriteString(path)
-			refs.WriteString("]")
-		}
-		promptText = refs.String()
-	}
+	promptText := promptWithMentions(text, mentions)
 
 	if m.cfg.Logger != nil {
 		m.cfg.Logger.UserMessage(promptText)
@@ -512,6 +573,12 @@ func (m *model) submit(text string, mentions []string, automatic bool) (tea.Mode
 		m.lastPrompt = text
 		m.lastMentions = append([]string(nil), mentions...)
 		m.lastPromptFailed = false
+	}
+
+	// After /undo the model's history still says the files were changed.
+	if m.pendingNote != "" {
+		promptText = m.pendingNote + "\n\n" + promptText
+		m.pendingNote = ""
 	}
 
 	return m, tea.Batch(m.startAgentLoop(promptText), matrixTickCmd())
@@ -554,13 +621,17 @@ func (m *model) setSessionTitle(text string) string {
 	return title
 }
 
-// runAgentLoop runs the agent and sends events to the channel. The channel is
-// passed in rather than read from m.agentCh: the goroutine outlives the Update
-// call that started it, and a subsequent turn's handleAgentDone→startNextPrompt
-// chain replaces m.agentCh before this goroutine finishes unwinding (defer
-// close). Reading the shared field here would race with that write and, worse,
-// could close the next turn's channel. Capturing the channel by value makes
-// every send target the channel this turn actually owns.
+// runAgentLoop submits prompt to the run session and forwards the session's
+// events to the channel until the turn ends. The channel is passed in rather
+// than read from m.agentCh: the goroutine outlives the Update call that started
+// it, and a subsequent turn's handleAgentDone→startNextPrompt chain replaces
+// m.agentCh before this goroutine finishes unwinding (defer close). Reading the
+// shared field here would race with that write and, worse, could close the next
+// turn's channel. Capturing the channel by value makes every send target the
+// channel this turn actually owns.
+//
+// Retry, loop recovery, overflow compaction, truncation and the step budget are
+// the run session's; this only renders what it reports.
 func (m *model) runAgentLoop(ctx context.Context, prompt string, ch chan agentMsg, run agentRunConfig) {
 	defer close(ch)
 	defer func() {
@@ -575,20 +646,13 @@ func (m *model) runAgentLoop(ctx context.Context, prompt string, ch chan agentMs
 	}()
 
 	// Guard against missing agent config (unit tests)
-	if run.agent == nil {
+	if run.agent == nil || run.sess == nil {
 		ch <- agentDoneMsg{err: fmt.Errorf("agent not configured")}
 		return
 	}
 
 	log := run.logger
-
-	// GroundingMetadata is repeated on every streamed chunk of the response it
-	// grounds, so the same search would otherwise print once per chunk. Key on
-	// the query set and emit each search exactly once per turn.
-	groundedSeen := map[string]bool{}
-
-	// Warn once per turn, however many events carry the finish reason.
-	truncated := false
+	sess := run.sess
 
 	// Start a top-level OTEL span for the entire agent run, inheriting the
 	// per-response context so Esc/Ctrl+C can interrupt it without quitting the TUI.
@@ -599,250 +663,206 @@ func (m *model) runAgentLoop(ctx context.Context, prompt string, ch chan agentMs
 		otel.AttributeInt("prompt.length", len(prompt)),
 	)
 
-	// Surface every retry — the provider re-sending a request that died under
-	// it, or WithRetry replaying a run that produced nothing — as a warning in
-	// the transcript. Without this the pause reads as the model thinking, and
-	// a turn that fails after the budget is spent looks like it failed once.
-	ctx = retry.WithNotifier(ctx, func(a retry.Attempt) {
-		log.Info(a.String())
-		ch <- agentWarningMsg{text: a.String()}
-	})
+	// One file checkpoint per user turn, taken here so the walk of a large
+	// project never blocks the UI goroutine. A background result's turn is not a
+	// user turn. Notices (large files skipped, nested repos) ride the turn.
+	if !run.synthetic {
+		for _, n := range run.cp.take(ctx, prompt) {
+			ch <- agentWarningMsg{text: n}
+		}
+	}
 
-	// Every exit below reports through fail, so the "tell the user, then stop"
-	// pair can't drift apart. Logger methods are nil-safe (logger.Log guards a
-	// nil receiver), so no call site needs to check.
-	fail := func(err error) {
+	// Esc cancels now: stopping the session cancels the running input, its
+	// model call and its tools, and drops any queued steer.
+	events, detach := sess.Subscribe()
+	defer detach()
+	if err := sess.Submit(agentrun.Input{Text: prompt, Synthetic: run.synthetic}, agentrun.FollowUp); err != nil {
 		log.Error(err.Error())
 		ch <- agentDoneMsg{err: err}
+		return
 	}
+	// A turn dropped before it started emits no end event; gone says so.
+	gone := make(chan struct{})
+	defer context.AfterFunc(ctx, func() {
+		sess.Stop(agentrun.StopUser)
+		<-sess.Idle()
+		close(gone)
+	})()
 
-	// A stuck turn is recoverable: the model gets told what the detector saw and
-	// continues in the same session, so the work already done is not thrown
-	// away. The budget is small on purpose — repetition that survives being
-	// named is not going to be fixed by naming it again, and every attempt
-	// costs a full turn.
-	var turnUsage *genai.GenerateContentResponseUsageMetadata
-	// Started here rather than at the top of the function so the measurement
-	// covers the model work and not the setup around it; stuck recoveries are
-	// part of the turn the user waited on, so they stay inside the span.
-	turnStart := time.Now()
-	for attempt := 0; ; attempt++ {
-		usage, err := m.streamTurn(ctx, ch, prompt, run, groundedSeen, &truncated, log)
-		turnUsage = addUsage(turnUsage, usage)
+	st := &turnRender{
+		m: m, ch: ch, log: log, provider: m.cfg.ProviderName,
+		grounded: map[string]bool{}, started: time.Now(), first: !run.synthetic,
+	}
+	st.pump(sess, events, gone)
+}
 
-		var stuck *agentrun.StuckError
-		if !errors.As(err, &stuck) {
-			if err == nil && turnUsage != nil {
-				ch <- agentUsageMsg{usage: turnUsage, elapsed: time.Since(turnStart)}
+// turnRender renders one turn's run session events.
+type turnRender struct {
+	m        *model
+	ch       chan agentMsg
+	log      *logger.Logger
+	provider string
+	// grounded keys the searches already shown: GroundingMetadata repeats on
+	// every streamed chunk of the response it grounds.
+	grounded map[string]bool
+	dedup    agent.StreamDedup
+	usage    *genai.GenerateContentResponseUsageMetadata
+	started  time.Time
+	// first is true until the turn's own input started: it is already in the
+	// transcript, so only inputs after it are announced.
+	first bool
+}
+
+// pump forwards events until the turn, with any steer it ran as a further
+// input, has ended.
+func (t *turnRender) pump(sess *agentrun.Session, events <-chan agentrun.Event, gone <-chan struct{}) {
+	for {
+		var ev agentrun.Event
+		select {
+		case e, ok := <-events:
+			if !ok {
+				t.finish(nil)
+				return
 			}
-			if err != nil {
-				fail(err)
-			}
+			ev = e
+		case <-gone:
+			t.ch <- agentDoneMsg{err: context.Canceled}
 			return
 		}
-
-		if attempt >= agentrun.MaxStuckRecoveries {
-			fail(fmt.Errorf("%w (gave up after %d recovery attempt(s))", err, attempt))
+		if done := t.handle(ev); done {
 			return
 		}
-
-		log.Info(fmt.Sprintf("agent loop stuck (%s); telling the model and resuming", stuck.Detail()))
-		ch <- agentWarningMsg{
-			text: fmt.Sprintf("Loop detected (%s) — telling the model and resuming (attempt %d of %d).",
-				stuck.Detail(), attempt+1, agentrun.MaxStuckRecoveries),
+		if ev.Kind != agentrun.KindTurnEnd {
+			continue
 		}
-		prompt = agentrun.RecoverPrompt(stuck.Detail())
+		// A steer that found no next step runs as the next input; wait for
+		// it or for the session to settle.
+		idle := sess.Idle()
+		select {
+		case <-idle:
+			t.finish(nil)
+			return
+		case next, ok := <-events:
+			if !ok {
+				t.finish(nil)
+				return
+			}
+			if t.handle(next) {
+				return
+			}
+		case <-gone:
+			t.ch <- agentDoneMsg{err: context.Canceled}
+			return
+		}
+		// Back to the loop for the rest of that input.
 	}
 }
 
-// streamTurn runs one streaming turn and forwards its events. It returns a
-// *agentrun.StuckError when the detectors call the turn dead, any other error when the
-// run failed outright, and nil on a clean finish.
-//
-// The stuck detector and the stream deduper are per-turn state and are rebuilt
-// here on every attempt: carrying the previous attempt's output window across a
-// recovery would re-trip the guard on text the model has already been told to
-// stop producing.
-func (m *model) streamTurn(
-	ctx context.Context,
-	ch chan agentMsg,
-	prompt string,
-	run agentRunConfig,
-	groundedSeen map[string]bool,
-	truncated *bool,
-	log *logger.Logger,
-) (*genai.GenerateContentResponseUsageMetadata, error) {
-	detector := &agentrun.Detector{}
-	var dedup agent.StreamDedup
-	var turnUsage *genai.GenerateContentResponseUsageMetadata
-
-	// Same retry wrapper the print and RPC front-ends use, so a run that dies
-	// before producing anything is replayed here too instead of ending the turn
-	// with an error on screen. Mid-turn failures are handled a layer down, in
-	// the provider, where a single request can be re-sent without replaying the
-	// tool calls that already ran.
-	for ev, err := range agent.WithRetryContext(ctx, agent.DefaultRetryConfig(), func() iter.Seq2[*session.Event, error] {
-		return run.agent.RunStreaming(ctx, run.sessionID, prompt)
-	}) {
-		if err != nil {
-			return turnUsage, err
-		}
-		if ev == nil {
-			continue
-		}
-		turnUsage = addUsage(turnUsage, ev.UsageMetadata)
-		// Gemini grounding and OpenAI's built-in web_search both run
-		// server-side: neither produces a FunctionCall part, so without this
-		// the search is invisible — the model just answers with fresh facts and
-		// no sign it searched. The only evidence is GroundingMetadata riding on
-		// the response, so surface it as a synthetic tool call/result pair,
-		// labeled for the provider that searched. Checked before the Content
-		// nil-guard, since the metadata hangs off the event, not the content.
-		m.emitGroundingEvents(ch, ev.GroundingMetadata, m.cfg.ProviderName, groundedSeen, log)
-
-		// A provider failure is a content-less event, so it has to be caught
-		// before the guard below drops it. See agent.EventError.
-		if evErr := agent.EventError(ev); evErr != nil {
-			return turnUsage, evErr
-		}
-
-		// A turn cut short at the output cap is otherwise indistinguishable
-		// from a complete one: the finish reason was mapped by every provider
-		// and then read by nobody, so a truncated reply just looked short.
-		if ev.FinishReason == genai.FinishReasonMaxTokens && !*truncated {
-			*truncated = true
-			ch <- agentWarningMsg{
-				text: "Response truncated: the model hit its output-token limit.",
-			}
-		}
-
-		if text := finishWarning(ev); text != "" {
-			ch <- agentWarningMsg{text: text}
-		}
-
-		if ev.Content == nil {
-			continue
-		}
-		dedup.BeginEvent(ev)
-		if abortErr := m.emitEventParts(ch, ev, &dedup, detector, log); abortErr != nil {
-			return turnUsage, abortErr
-		}
+// finish reports the end of the turn: the usage line, or the error.
+func (t *turnRender) finish(err error) {
+	if err != nil {
+		t.log.Error(err.Error())
+		t.ch <- agentDoneMsg{err: err}
+		return
 	}
-	return turnUsage, nil
+	if t.usage != nil {
+		t.ch <- agentUsageMsg{usage: t.usage, elapsed: time.Since(t.started)}
+	}
 }
 
-// emitEventParts forwards one event's parts to the TUI channel. It returns a
-// non-nil error when the stuck detector has seen enough repetition to call the
-// run dead, in which case the caller must stop iterating.
-func (m *model) emitEventParts(
-	ch chan agentMsg,
-	ev *session.Event,
-	dedup *agent.StreamDedup,
-	detector *agentrun.Detector,
-	log *logger.Logger,
-) error {
-	// Each event is one model message. Calls in the same event share a batch
-	// identity so the error detector treats a batch of distinct calls as one
-	// attempt rather than a streak (see observeError).
-	detector.BeginEvent()
+// handle renders one event and reports whether the turn is over.
+func (t *turnRender) handle(ev agentrun.Event) bool {
+	if text, ok := agentrun.NoticeText(ev); ok {
+		t.log.Info(text)
+		t.ch <- agentWarningMsg{text: text}
+		return false
+	}
+	switch ev.Kind {
+	case agentrun.KindInput:
+		t.dedup = agent.StreamDedup{}
+		if ev.Synthetic {
+			return false
+		}
+		if t.first {
+			t.first = false
+			return false
+		}
+		t.ch <- agentInputMsg{text: withoutMentions(ev.Text)}
+	case agentrun.KindSteered:
+		t.ch <- agentInputMsg{text: withoutMentions(ev.Text)}
+	case agentrun.KindBoundary:
+		t.dedup = agent.StreamDedup{}
+	case agentrun.KindEvent:
+		t.event(ev.Session)
+	case agentrun.KindTurnEnd:
+		t.usage = addUsage(t.usage, ev.Usage)
+		switch ev.Outcome {
+		case agentrun.OutcomeError, agentrun.OutcomeLoop:
+			t.finish(ev.Err)
+			return true
+		case agentrun.OutcomeStopped:
+			t.ch <- agentDoneMsg{err: context.Canceled}
+			return true
+		}
+	}
+	return false
+}
+
+// event forwards one session event's parts to the TUI channel.
+func (t *turnRender) event(ev *session.Event) {
+	// Gemini grounding and OpenAI's built-in web_search both run
+	// server-side: neither produces a FunctionCall part, so without this
+	// the search is invisible — the model just answers with fresh facts and
+	// no sign it searched. The only evidence is GroundingMetadata riding on
+	// the response, so surface it as a synthetic tool call/result pair,
+	// labeled for the provider that searched. Checked before the Content
+	// nil-guard, since the metadata hangs off the event, not the content.
+	t.m.emitGroundingEvents(t.ch, ev.GroundingMetadata, t.provider, t.grounded, t.log)
+
+	if text := finishWarning(ev); text != "" {
+		t.ch <- agentWarningMsg{text: text}
+	}
+	if ev.Content == nil {
+		return
+	}
+	t.dedup.BeginEvent(ev)
 	for _, part := range ev.Content.Parts {
-		if err := m.emitEventPart(ch, ev, dedup, detector, log, part); err != nil {
-			return err
-		}
+		t.part(ev, part)
 	}
-	return nil
 }
 
-// emitEventPart forwards one part of an event. Returning nil ends this part and
-// moves on to the next, which is what the dedup skip below relies on.
-func (m *model) emitEventPart(
-	ch chan agentMsg,
-	ev *session.Event,
-	dedup *agent.StreamDedup,
-	detector *agentrun.Detector,
-	log *logger.Logger,
-	part *genai.Part,
-) error {
+// part forwards one part of an event.
+func (t *turnRender) part(ev *session.Event, part *genai.Part) {
 	if part.Text != "" {
-		skipped, err := m.emitPartText(ch, ev, dedup, detector, log, part.Text)
-		if err != nil {
-			return err
-		}
-		if skipped {
-			return nil // aggregate re-send; deltas already went out
+		if ev.Content.Role == "thinking" {
+			t.log.Thinking(ev.Author, part.Text)
+			t.ch <- agentThinkingMsg{text: part.Text}
+		} else if t.dedup.SkipText(ev) {
+			return // aggregate re-send; deltas already went out
+		} else {
+			t.log.LLMText(ev.Author, part.Text)
+			t.ch <- agentTextMsg{text: part.Text}
 		}
 	}
-
 	if fc := part.FunctionCall; fc != nil {
-		// Emit the tool call first so the user sees the offending call
-		// before the loop aborts. The stuck-detector threshold still
-		// fires after `maxRepeatToolCalls` observations, so the abort
-		// semantics are unchanged — only the message ordering moves.
-		log.ToolCall(ev.Author, fc.Name, fc.Args)
-		ch <- agentToolCallMsg{id: fc.ID, name: fc.Name, args: fc.Args}
-
-		if err := agentrun.StuckErr(detector.Observe(fc.ID, fc.Name, fc.Args)); err != nil {
-			return err
-		}
+		t.log.ToolCall(ev.Author, fc.Name, fc.Args)
+		t.ch <- agentToolCallMsg{id: fc.ID, name: fc.Name, args: fc.Args}
 	}
-
 	if fr := part.FunctionResponse; fr != nil {
-		return m.emitPartResponse(ch, ev, detector, log, fr)
+		respJSON, _ := json.Marshal(fr.Response)
+		t.log.ToolResult(ev.Author, fr.Name, string(respJSON))
+		t.ch <- agentToolResultMsg{id: fr.ID, name: fr.Name, content: string(respJSON)}
 	}
-	return nil
 }
 
-// emitPartText forwards one part's text, as thinking or as reply text. It
-// reports whether the text was the deduplicated aggregate re-send, in which
-// case the caller must skip the rest of the part rather than emit it twice.
-func (m *model) emitPartText(
-	ch chan agentMsg,
-	ev *session.Event,
-	dedup *agent.StreamDedup,
-	detector *agentrun.Detector,
-	log *logger.Logger,
-	text string,
-) (skipped bool, err error) {
-	if ev.Content.Role == "thinking" {
-		log.Thinking(ev.Author, text)
-		ch <- agentThinkingMsg{text: text}
-		return false, agentrun.StuckErr(detector.ObserveOutput(text))
-	}
-
-	if dedup.SkipText(ev) {
-		return true, nil
-	}
-	log.LLMText(ev.Author, text)
-	ch <- agentTextMsg{text: text}
-	return false, agentrun.StuckErr(detector.ObserveOutput(text))
-}
-
-// emitPartResponse forwards one tool result and feeds it to the stuck detector.
-func (m *model) emitPartResponse(
-	ch chan agentMsg,
-	ev *session.Event,
-	detector *agentrun.Detector,
-	log *logger.Logger,
-	fr *genai.FunctionResponse,
-) error {
-	respJSON, _ := json.Marshal(fr.Response)
-	log.ToolResult(ev.Author, fr.Name, string(respJSON))
-	ch <- agentToolResultMsg{id: fr.ID, name: fr.Name, content: string(respJSON)}
-
-	// A changed result on a repeated call is progress, not a loop
-	// (a poll returning fresh output) — let it reset the
-	// identical-call streak before the next call is observed. This is
-	// also where cycle detection runs, since a cycle is only decidable
-	// once the calls in the window have their results.
-	if err := agentrun.StuckErr(detector.ObserveResult(fr.ID, fr.Name, fr.Response)); err != nil {
-		return err
-	}
-
-	// Track per-tool error streaks: ADK wraps tool errors as
-	// map[string]any{"error": ...}. Anything else (including a
-	// missing key) is treated as success and resets the streak.
-	_, isErr := fr.Response["error"]
-	return agentrun.StuckErr(detector.ObserveError(fr.ID, fr.Name, isErr))
+// handleAgentInput shows an input the run session took up mid-turn.
+func (m *model) handleAgentInput(msg agentInputMsg) (tea.Model, tea.Cmd) {
+	m.chatModel.Messages = append(m.chatModel.Messages, message{role: "user", content: msg.text})
+	m.chatModel.Messages = append(m.chatModel.Messages, message{role: "assistant", content: ""})
+	m.chatModel.Streaming = ""
+	m.chatModel.Thinking = ""
+	m.chatModel.Scroll = 0
+	return m, waitForAgent(m.agentCh)
 }
 
 // handleAgentThinking processes an agentThinkingMsg.
@@ -1426,6 +1446,7 @@ func (m *model) handleAgentSubEvent(msg agentSubEventMsg) (tea.Model, tea.Cmd) {
 
 // handleAgentDone processes an agentDoneMsg.
 func (m *model) handleAgentDone(msg agentDoneMsg) (tea.Model, tea.Cmd) {
+	m.resolveApproval(permission.DenyOnce, "")
 	m.invalidatePlanPhases()
 	m.running = false
 	// The turn ended on its own. A first Esc pressed just before it finished must
@@ -1438,16 +1459,6 @@ func (m *model) handleAgentDone(msg agentDoneMsg) (tea.Model, tea.Cmd) {
 	if msg.err == nil && m.mode == "plan" && m.planWorktree != nil {
 		if err := m.finishPlanWorktree(); err != nil {
 			msg.err = fmt.Errorf("finalize PDD worktree: %w", err)
-		}
-	}
-	if msg.err != nil {
-		// A steer cancels the turn, and cancellation can only report
-		// context.Canceled. That is the steered turn ending as intended, not a
-		// failure: printing it as an error would put "Error: context canceled"
-		// above the replacement's answer, and the retry offer would invite the
-		// user to re-run the prompt they just replaced.
-		if m.steering && errors.Is(msg.err, context.Canceled) {
-			msg.err = nil
 		}
 	}
 	if msg.err != nil {
@@ -1577,8 +1588,6 @@ func finishWarning(ev *session.Event) string {
 	details, _ := ev.CustomMetadata[provider.MetaStopDetails].(string)
 	var text string
 	switch ev.FinishReason {
-	case genai.FinishReasonSafety, genai.FinishReasonProhibitedContent:
-		text = "The model refused this request."
 	case genai.FinishReasonContinuation:
 		text = "The model paused the turn (pause_turn) before finishing; ask it to continue."
 	case genai.FinishReasonMalformedResponse:

@@ -292,6 +292,7 @@ func (s *Session) runInputSafely(ctx context.Context, in Input) {
 const (
 	continuePrompt = "Your previous reply was cut off at the output limit. Continue from where it stopped. " +
 		"If you were about to call a tool, call it again now with complete arguments, in a shorter form if needed."
+	emptyPrompt  = "Your previous reply was empty. Please answer, or call a tool if more work is needed."
 	resumePrompt = "The conversation history was compacted because it no longer fit the context window. " +
 		"Continue the task from where you left off."
 )
@@ -303,6 +304,7 @@ type inputState struct {
 	recoveries int
 	compacted  bool
 	continued  bool
+	nudged     bool
 }
 
 func (st *inputState) remaining(max int) int {
@@ -405,6 +407,14 @@ func (s *Session) decide(ctx context.Context, st *inputState, res passResult) de
 		s.emit(Event{Kind: KindRefused, Text: string(res.finish)})
 		return stop(OutcomeRefused, nil)
 
+	case !res.answered && !st.nudged:
+		// One retry per input, here and nowhere else: the run session drives
+		// Agent.RunWith, which does not retry an empty turn itself. The nudge
+		// is a further pass, so it draws from the same step budget.
+		st.nudged = true
+		s.emit(Event{Kind: KindRetrying, Text: "The model ended the turn without a reply; asking it once more."})
+		return decision{again: true, prompt: emptyPrompt, reason: "empty"}
+
 	case !res.answered:
 		s.emit(Event{Kind: KindEmpty, Text: "The model ended the turn without a reply."})
 		return stop(OutcomeEmpty, nil)
@@ -489,7 +499,7 @@ func (s *Session) pass(ctx context.Context, text string, remaining int) passResu
 			res.err = e
 			break
 		}
-		s.emit(Event{Kind: KindEvent, Session: ev})
+		s.emit(Event{Kind: KindEvent, Session: withoutNote(ev)})
 		if ev.Content == nil {
 			continue
 		}
@@ -544,4 +554,23 @@ func asStuck(err error) *StuckError {
 		return s
 	}
 	return nil
+}
+
+// withoutNote returns ev without the truncation note part, so a front end that
+// renders both the text and the KindTruncated notice shows the cut-off once.
+// ev itself, which the history holds, is not changed.
+func withoutNote(ev *session.Event) *session.Event {
+	if ev.Content == nil {
+		return ev
+	}
+	for i, p := range ev.Content.Parts {
+		if p != nil && p.Text == truncationNote {
+			cp := *ev
+			c := *ev.Content
+			c.Parts = append(append([]*genai.Part(nil), ev.Content.Parts[:i]...), ev.Content.Parts[i+1:]...)
+			cp.Content = &c
+			return &cp
+		}
+	}
+	return ev
 }

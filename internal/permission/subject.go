@@ -55,6 +55,9 @@ func (p *Policy) subjects(name string, args map[string]any) (subs []string, isPa
 	if !ok {
 		return []string{""}, false, nil
 	}
+	if info.class == Subagent {
+		return subagentSubjects(args)
+	}
 	var s string
 	if v, present := args[info.arg]; present && v != nil {
 		str, isStr := v.(string)
@@ -78,6 +81,57 @@ func (p *Policy) subjects(name string, args map[string]any) (subs []string, isPa
 	return []string{s}, false, nil
 }
 
+// subagentSubjects names every agent a subagent call would start: the single
+// "agent" plus each tasks[].agent (parallel mode) and chain[].agent (chain
+// mode). A rule on the subagent tool must see all of them, or a denied agent
+// could be started by wrapping it in a batch. The verdict is the worst of them.
+func subagentSubjects(args map[string]any) ([]string, bool, error) {
+	var subs []string
+	add := func(v any, where string) error {
+		if v == nil {
+			return nil
+		}
+		s, ok := v.(string)
+		if !ok {
+			return fmt.Errorf("%s of subagent is not a string", where)
+		}
+		subs = append(subs, s)
+		return nil
+	}
+	if err := add(args["agent"], `argument "agent"`); err != nil {
+		return nil, false, err
+	}
+	for _, key := range []string{"tasks", "chain"} {
+		v, present := args[key]
+		if !present || v == nil {
+			continue
+		}
+		items, ok := v.([]any)
+		if !ok {
+			if m, isMaps := v.([]map[string]any); isMaps {
+				for _, it := range m {
+					items = append(items, it)
+				}
+			} else {
+				return nil, false, fmt.Errorf("argument %q of subagent is not a list", key)
+			}
+		}
+		for _, it := range items {
+			m, ok := it.(map[string]any)
+			if !ok {
+				return nil, false, fmt.Errorf("an entry of %q in subagent is not an object", key)
+			}
+			if err := add(m["agent"], key+"[].agent"); err != nil {
+				return nil, false, err
+			}
+		}
+	}
+	if len(subs) == 0 {
+		subs = []string{""} // list/stop, or a call with no agent: only agent-less rules apply
+	}
+	return subs, false, nil
+}
+
 // splitCommands cuts a shell line at its control operators. It does not parse
 // quoting: cutting inside a quoted string only adds candidates to match.
 func splitCommands(line string) []string {
@@ -97,12 +151,16 @@ func splitCommands(line string) []string {
 // it, resolves symlinks (the existing directory part when the file is not
 // there yet) and returns it with "/" separators, folded to lower case on a
 // case-insensitive filesystem.
-func (p *Policy) canonPath(raw string) string {
+func (p *Policy) canonPath(raw string) string { return p.fold(p.displayPath(raw)) }
+
+// displayPath is canonPath before case folding: the path as the user knows it,
+// for messages and questions.
+func (p *Policy) displayPath(raw string) string {
 	raw = expandHome(raw)
 	if !filepath.IsAbs(raw) {
 		raw = filepath.Join(p.cwd, raw)
 	}
-	return p.fold(filepath.ToSlash(resolveSymlinks(filepath.Clean(raw))))
+	return filepath.ToSlash(resolveSymlinks(filepath.Clean(raw)))
 }
 
 func (p *Policy) fold(s string) string {

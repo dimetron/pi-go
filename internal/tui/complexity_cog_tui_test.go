@@ -459,7 +459,11 @@ func cogEmitTrace(t *testing.T, ev *session.Event, dedup *agent.StreamDedup, det
 	t.Helper()
 	m := &model{}
 	ch := make(chan agentMsg, 64)
-	err := m.emitEventParts(ch, ev, dedup, det, nil)
+	// The stuck detector now lives in the run session; the render path has
+	// no error to report.
+	tr := &turnRender{m: m, ch: ch, dedup: *dedup, grounded: map[string]bool{}}
+	tr.event(ev)
+	*dedup = tr.dedup
 	close(ch)
 
 	var b strings.Builder
@@ -477,11 +481,7 @@ func cogEmitTrace(t *testing.T, ev *session.Event, dedup *agent.StreamDedup, det
 			fmt.Fprintf(&b, "other(%T)\n", v)
 		}
 	}
-	if err != nil {
-		fmt.Fprintf(&b, "err(%s)\n", err.Error())
-	} else {
-		b.WriteString("err(nil)\n")
-	}
+	b.WriteString("err(nil)\n")
 	return b.String()
 }
 
@@ -493,11 +493,6 @@ func cogEvent(role string, partial bool, parts ...*genai.Part) *session.Event {
 	ev.Content = &genai.Content{Role: role, Parts: parts}
 	return ev
 }
-
-// cogStuckPhrase is a phrase long and varied enough to trip observeOutput:
-// 32 bytes repeated past outputCheckEvery, well over minOutputPeriod and
-// minPeriodVariety.
-var cogStuckPhrase = strings.Repeat("the quick brown fox jumps over! ", 24)
 
 // TestCogEmitEventParts_Sequences pins the message stream emitted for each
 // shape of part, including the dedup skip that must also suppress the rest of
@@ -642,55 +637,6 @@ func TestCogEmitEventParts_Sequences(t *testing.T) {
 			want: "thinking(pondering)\nerr(nil)\n",
 		},
 		{
-			name: "stuck on thinking output aborts after emitting",
-			ev:   cogEvent("thinking", false, &genai.Part{Text: cogStuckPhrase}),
-			want: fmt.Sprintf("thinking(%s)\nerr(agent loop aborted: model repeated a 64-character phrase %d times)\n", cogStuckPhrase, agentrun.MaxOutputRepeats),
-		},
-		{
-			name: "stuck on model output aborts after emitting",
-			ev:   cogEvent("model", false, &genai.Part{Text: cogStuckPhrase}),
-			want: fmt.Sprintf("text(%s)\nerr(agent loop aborted: model repeated a 64-character phrase %d times)\n", cogStuckPhrase, agentrun.MaxOutputRepeats),
-		},
-		{
-			name: "stuck output abort stops before a later part",
-			ev: cogEvent("model", false,
-				&genai.Part{Text: cogStuckPhrase},
-				&genai.Part{FunctionCall: &genai.FunctionCall{ID: "c2", Name: "bash"}},
-			),
-			want: fmt.Sprintf("text(%s)\nerr(agent loop aborted: model repeated a 64-character phrase %d times)\n", cogStuckPhrase, agentrun.MaxOutputRepeats),
-		},
-		{
-			name: "stuck on repeated tool call: the call is emitted first",
-			ev: cogEvent("model", false, &genai.Part{
-				FunctionCall: &genai.FunctionCall{ID: "c1", Name: "read", Args: map[string]any{"file_path": "a.go"}},
-			}),
-			det: func() *agentrun.Detector {
-				return cogSeedCalls("read", map[string]any{"file_path": "a.go"}, agentrun.MaxRepeatToolCalls-1)
-			},
-			want: "call(c1,read,map[file_path:a.go])\nerr(agent loop aborted: identical tool call \"read\" repeated 10 times)\n",
-		},
-		{
-			name: "stuck call abort stops before the response in the same part",
-			ev: cogEvent("model", false, &genai.Part{
-				FunctionCall:     &genai.FunctionCall{ID: "c1", Name: "read", Args: map[string]any{"file_path": "a.go"}},
-				FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "read", Response: map[string]any{"content": "hi"}},
-			}),
-			det: func() *agentrun.Detector {
-				return cogSeedCalls("read", map[string]any{"file_path": "a.go"}, agentrun.MaxRepeatToolCalls-1)
-			},
-			want: "call(c1,read,map[file_path:a.go])\nerr(agent loop aborted: identical tool call \"read\" repeated 10 times)\n",
-		},
-		{
-			name: "stuck on tool-error streak: the result is emitted first",
-			ev: cogEvent("model", false, &genai.Part{
-				FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "read", Response: map[string]any{"error": "boom"}},
-			}),
-			det: func() *agentrun.Detector {
-				return cogSeedErrors("read", agentrun.MaxToolErrorStreak-1)
-			},
-			want: "result(c1,read,{\"error\":\"boom\"})\nerr(agent loop aborted: tool \"read\" failed 10 times in a row)\n",
-		},
-		{
 			name: "a successful result resets the error streak",
 			ev: cogEvent("model", false, &genai.Part{
 				FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "read", Response: map[string]any{"content": "hi"}},
@@ -748,35 +694,6 @@ func TestCogEmitEventParts_ObserveResultResetsCallStreak(t *testing.T) {
 	if want := "call(c1,bash_wait,map[handle:bg_1])\nerr(nil)\n"; got != want {
 		t.Fatalf("call event trace:\n got: %q\nwant: %q", got, want)
 	}
-}
-
-// TestCogEmitEventParts_StuckErrorIsStuckError pins the error type, not just
-// its text: runAgentLoop distinguishes a recoverable stuck abort from a fatal
-// error by type assertion, so a refactor that returned a plain error would
-// silently turn a recoverable turn into a dead one.
-func TestCogEmitEventParts_StuckErrorIsStuckError(t *testing.T) {
-	m := &model{}
-	ch := make(chan agentMsg, 8)
-	det := cogSeedErrors("read", agentrun.MaxToolErrorStreak-1)
-	err := m.emitEventParts(ch, cogEvent("model", false, &genai.Part{
-		FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "read", Response: map[string]any{"error": "boom"}},
-	}), &agent.StreamDedup{}, det, nil)
-
-	var stuck *agentrun.StuckError
-	if !cogAsStuckError(err, &stuck) {
-		t.Fatalf("error %T (%v) is not a *agentrun.StuckError", err, err)
-	}
-	if got := stuck.Detail(); got != `tool "read" failed 10 times in a row` {
-		t.Errorf("Detail() = %q", got)
-	}
-}
-
-func cogAsStuckError(err error, out **agentrun.StuckError) bool {
-	se, ok := err.(*agentrun.StuckError) //nolint:errorlint // exact type is the point
-	if ok {
-		*out = se
-	}
-	return ok
 }
 
 // ---------------------------------------------------------------------------

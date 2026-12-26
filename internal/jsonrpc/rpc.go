@@ -16,6 +16,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/dimetron/pi-go/internal/agent"
+	"github.com/dimetron/pi-go/internal/run"
 )
 
 // Request is a JSON-RPC request from the client.
@@ -67,19 +68,29 @@ type SessionResult struct {
 type Config struct {
 	Agent      *agent.Agent
 	SocketPath string
+	// NewSession builds the run session one prompt runs on, for the session
+	// ID the prompt names; production passes appinit.RunDeps.NewSession. Nil
+	// builds one over Agent with no Hub, which has retry, loop recovery and
+	// overflow handling but no step budget.
+	NewSession func(sessionID string) (*run.Session, error)
+	// PromptPrefix, when set, is called once per prompt and its text goes in
+	// front of the prompt: background subagent results that finished while no
+	// prompt was open (each prompt's session ends with it).
+	PromptPrefix func() string
 }
 
 // Server is a Unix socket JSON-RPC server.
 type Server struct {
 	agent      *agent.Agent
 	socketPath string
+	newSession func(sessionID string) (*run.Session, error)
+	prefix     func() string
 	listener   net.Listener
 	wg         sync.WaitGroup
-	// runMu serializes calls to agent.Run. The ADK Runner mutates
-	// shared LlmAgent state during Run, so concurrent prompts on the
-	// same Server race (see runner.go in google.golang.org/adk/v2).
-	// One prompt runs at a time; concurrent sessions are still allowed
-	// but their Run() calls queue behind this mutex.
+	// runMu serializes prompts. The ADK Runner mutates shared LlmAgent state
+	// during a run, so concurrent prompts on the same Server race (see
+	// runner.go in google.golang.org/adk/v2). One prompt runs at a time; the
+	// others wait here, in arrival order, and are queued rather than refused.
 	runMu sync.Mutex
 }
 
@@ -88,6 +99,8 @@ func NewServer(cfg Config) *Server {
 	return &Server{
 		agent:      cfg.Agent,
 		socketPath: cfg.SocketPath,
+		newSession: cfg.NewSession,
+		prefix:     cfg.PromptPrefix,
 	}
 }
 
@@ -219,43 +232,82 @@ func (s *Server) resolvePrompt(ctx context.Context, enc *json.Encoder, req Reque
 	return params, sessionID, true
 }
 
-// streamRun runs the agent and writes its events as JSONL, closing with
-// message_end.
+// streamRun runs one prompt on a run session and writes its events as JSONL,
+// closing with message_end.
 func (s *Server) streamRun(ctx context.Context, enc *json.Encoder, sessionID, text string) {
-	// Stream JSONL events (same schema as JSON mode).
-	started := false
-
-	// Serialize concurrent Run() calls. The ADK Runner is not safe for
-	// concurrent use (it mutates LlmAgent state during Run), so we hold
-	// runMu for the entire lifetime of the iteration. The lock is released
-	// only after the for-range fully drains — releasing it mid-stream would
-	// re-introduce the data race.
+	// Serialize prompts (see runMu). The lock is held until the turn ends:
+	// releasing it mid-stream would re-introduce the data race.
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
-	for ev, err := range s.agent.Run(ctx, sessionID, text) {
-		if err != nil {
-			_ = enc.Encode(Event{Type: "error", Content: err.Error()})
-			break
-		}
-		if ev == nil || ev.Content == nil {
+
+	sess, err := s.session(sessionID)
+	if err != nil {
+		_ = enc.Encode(Event{Type: "error", Content: err.Error()})
+		_ = enc.Encode(Event{Type: "message_end"})
+		return
+	}
+	defer sess.Stop(run.StopShutdown)
+	if s.prefix != nil {
+		text = s.prefix() + text
+	}
+	events, detach := sess.Subscribe()
+	defer detach()
+	if err := sess.Submit(run.Input{Text: text}, run.FollowUp); err != nil {
+		_ = enc.Encode(Event{Type: "error", Content: err.Error()})
+		_ = enc.Encode(Event{Type: "message_end"})
+		return
+	}
+	defer sess.StopWhenDone(ctx)()
+
+	started := false
+	// SSE delivers the reply as deltas and then once more as an aggregate;
+	// without this every text_delta is emitted twice.
+	var dedup agent.StreamDedup
+loop:
+	for ev := range events {
+		if note, ok := run.NoticeText(ev); ok {
+			_ = enc.Encode(Event{Type: "notice", Content: note})
 			continue
 		}
-
-		if !started {
-			_ = enc.Encode(Event{
-				Type:  "message_start",
-				Agent: ev.Author,
-				Role:  ev.Content.Role,
-			})
-			started = true
-		}
-
-		for _, part := range ev.Content.Parts {
-			encodePart(enc, ev.Author, part)
+		switch ev.Kind {
+		case run.KindBoundary, run.KindInput:
+			dedup = agent.StreamDedup{}
+		case run.KindEvent:
+			if ev.Session.Content == nil {
+				continue
+			}
+			if !started {
+				_ = enc.Encode(Event{
+					Type:  "message_start",
+					Agent: ev.Session.Author,
+					Role:  ev.Session.Content.Role,
+				})
+				started = true
+			}
+			dedup.BeginEvent(ev.Session)
+			for _, part := range ev.Session.Content.Parts {
+				if part.Text != "" && ev.Session.Content.Role != "thinking" && dedup.SkipText(ev.Session) {
+					continue
+				}
+				encodePart(enc, ev.Session.Author, part)
+			}
+		case run.KindTurnEnd:
+			if ev.Err != nil {
+				_ = enc.Encode(Event{Type: "error", Content: ev.Err.Error()})
+			}
+			break loop
 		}
 	}
 
 	_ = enc.Encode(Event{Type: "message_end"})
+}
+
+// session builds the run session for one prompt.
+func (s *Server) session(sessionID string) (*run.Session, error) {
+	if s.newSession != nil {
+		return s.newSession(sessionID)
+	}
+	return run.New(run.Config{Agent: s.agent, SessionID: sessionID})
 }
 
 // encodePart writes the events one content part carries. A part may carry text,

@@ -121,6 +121,7 @@ var slashCommandSpecs = []slashCommandSpec{
 	},
 	// After /run and /pr-autofix: autocomplete returns the first prefix match, so
 	// "/r" must keep completing to /run.
+	{name: "/undo", desc: "Restore the files to before the last turn (/undo redo reverses it)", run: (*model).handleUndoCommand},
 	{name: "/retry", desc: "Re-send the prompt of a turn that failed", run: slashCmdBare((*model).handleRetry)},
 	{name: "/goal", desc: "Set a goal and keep taking turns until it is met", run: (*model).handleGoalCommand},
 	{name: "/skills", desc: "List skills (create, load)", run: (*model).handleSkillsCommand},

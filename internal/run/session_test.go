@@ -235,10 +235,42 @@ func TestRefusalIsReported(t *testing.T) {
 }
 
 func TestEmptyTurnIsReported(t *testing.T) {
-	r := newRig(t, rigOpts{steps: runtest.Script(runtest.Empty())})
+	r := newRig(t, rigOpts{steps: runtest.Script(runtest.Empty(), runtest.Empty())})
 	r.run("go")
 	if r.outcome() != run.OutcomeEmpty || r.count(run.KindEmpty) != 1 {
 		t.Fatalf("outcome %v kinds %v", r.outcome(), r.kinds())
+	}
+	if n := r.agent.Model.Calls(); n != 2 {
+		t.Errorf("model calls = %d, want the turn plus exactly one retry", n)
+	}
+}
+
+// The run session retries an empty turn once, on the path production uses
+// (Agent.RunWith), and the nudge reaches the model.
+func TestEmptyTurnIsRetriedOnce(t *testing.T) {
+	r := newRig(t, rigOpts{steps: runtest.Script(runtest.Empty(), runtest.Reply("here is the answer"))})
+	r.run("go")
+	if r.outcome() != run.OutcomeDone || r.finalText() != "here is the answer" {
+		t.Fatalf("outcome %v text %q kinds %v", r.outcome(), r.finalText(), r.kinds())
+	}
+	if r.count(run.KindEmpty) != 0 {
+		t.Error("a recovered empty turn was reported as empty")
+	}
+	reqs := r.agent.Model.Requests()
+	if len(reqs) != 2 || !contains(reqs[1], "Your previous reply was empty") {
+		t.Errorf("requests = %d; nudge missing from the retry", len(reqs))
+	}
+}
+
+// The retry is a model call like any other: it counts against the budget.
+func TestEmptyRetryCountsAgainstTheStepBudget(t *testing.T) {
+	r := newRig(t, rigOpts{maxSteps: 1, steps: runtest.Script(runtest.Empty(), runtest.Reply("late"))})
+	r.run("go")
+	if n := r.agent.Model.Calls(); n != 1 {
+		t.Errorf("model calls = %d, want 1: the budget leaves no room for the retry", n)
+	}
+	if r.outcome() == run.OutcomeDone {
+		t.Errorf("outcome %v: the retry ran past the budget", r.outcome())
 	}
 }
 

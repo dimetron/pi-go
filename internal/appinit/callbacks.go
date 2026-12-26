@@ -22,6 +22,10 @@ type CallbackOptions struct {
 	// Reporter forwards tool start/end to a protocol client (the ACP stream
 	// proxy). Nil skips it.
 	Reporter extension.ToolCallReporter
+	// Permission is the policy callback. It is appended last: ADK stops the
+	// before-tool list at the first callback that returns a result, so user
+	// hooks still run for a call that permission then refuses. Nil skips it.
+	Permission llmagent.BeforeToolCallback
 }
 
 // Callbacks is the wired chain handed to agent.Config.
@@ -60,7 +64,9 @@ func BuildCallbacks(o CallbackOptions) Callbacks {
 		before = append(before, repBefore...)
 		after = append(after, repAfter...)
 	}
-	// Permission slot (before-tool, last): not implemented yet.
+	if o.Permission != nil {
+		before = append(before, o.Permission)
+	}
 
 	if o.LSP != nil {
 		after = append(after, lsp.BuildLSPAfterToolCallback(o.LSP))

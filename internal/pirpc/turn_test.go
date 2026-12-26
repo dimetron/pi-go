@@ -22,6 +22,7 @@ import (
 
 	"github.com/dimetron/pi-go/internal/agent"
 	"github.com/dimetron/pi-go/internal/logger"
+	"github.com/dimetron/pi-go/internal/run"
 	"github.com/dimetron/pi-go/internal/testenv"
 )
 
@@ -339,8 +340,22 @@ func TestRunTurnCanceledContextSettlesWithoutError(t *testing.T) {
 	}
 }
 
-// runTurn clears s.cancel on the way out; leaving it set would make every
-// later set_model believe a turn was still running.
+// runTurn runs one prompt to completion through the run session, the way the
+// command loop does, and returns once its events are on the wire.
+func (s *Server) runTurn(ctx context.Context, message string) {
+	if err := s.ensureSession(); err != nil {
+		panic(err)
+	}
+	s.submitPrompt(message, run.FollowUp)
+	stop := context.AfterFunc(ctx, s.abort)
+	defer stop()
+	<-s.sess.Idle()
+	s.sess.Stop(run.StopShutdown) // delivers what is queued, then closes the stream
+	s.close()
+}
+
+// A finished turn leaves nothing counted as running; leaving it set would make
+// every later set_model believe a turn was still running.
 func TestRunTurnClearsCancelOnExit(t *testing.T) {
 	llm := &scriptedLLM{script: func(int) ([]*adkmodel.LLMResponse, error) {
 		return []*adkmodel.LLMResponse{textResponse("ok")}, nil
@@ -351,8 +366,8 @@ func TestRunTurnClearsCancelOnExit(t *testing.T) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.cancel != nil {
-		t.Error("s.cancel still set after the turn; set_model would refuse forever")
+	if s.submitted != s.ended {
+		t.Error("turn still counted as running after it settled; set_model would refuse forever")
 	}
 }
 
@@ -776,7 +791,7 @@ func TestReplyMarksErroredResponsesUnsuccessful(t *testing.T) {
 // still answer with the current state.
 func TestAcceptedNoOpCommandsReturnState(t *testing.T) {
 	for _, cmd := range []string{
-		"set_follow_up_mode", "set_steering_mode", "set_auto_compaction",
+		"set_auto_compaction",
 		"set_session_name", "switch_session", "compact",
 	} {
 		t.Run(cmd, func(t *testing.T) {
@@ -791,5 +806,27 @@ func TestAcceptedNoOpCommandsReturnState(t *testing.T) {
 				t.Errorf("data has type %T, want the state map", got[0]["data"])
 			}
 		})
+	}
+}
+
+// The queue modes are stored and reported by get_state, and a bad value is
+// refused rather than silently accepted.
+func TestQueueModeCommands(t *testing.T) {
+	got := runCommands(t,
+		`{"type":"set_steering_mode","id":"a","mode":"all"}`,
+		`{"type":"set_follow_up_mode","id":"b","mode":"bogus"}`,
+		`{"type":"get_state","id":"c"}`)
+	if len(got) != 3 {
+		t.Fatalf("got %d responses, want 3", len(got))
+	}
+	if got[0]["success"] != true {
+		t.Errorf("set_steering_mode all: %v", got[0])
+	}
+	if got[1]["success"] != false {
+		t.Errorf("set_follow_up_mode bogus succeeded: %v", got[1])
+	}
+	st, _ := got[2]["data"].(map[string]any)
+	if st["steeringMode"] != "all" || st["followUpMode"] != "one-at-a-time" {
+		t.Errorf("state modes = %v / %v, want all / one-at-a-time", st["steeringMode"], st["followUpMode"])
 	}
 }

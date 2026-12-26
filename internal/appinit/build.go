@@ -6,12 +6,15 @@ import (
 	"os"
 	"path/filepath"
 
+	adksession "google.golang.org/adk/v2/session"
 	adktool "google.golang.org/adk/v2/tool"
 
 	"github.com/dimetron/pi-go/internal/config"
 	"github.com/dimetron/pi-go/internal/extension"
 	"github.com/dimetron/pi-go/internal/lsp"
 	"github.com/dimetron/pi-go/internal/memory"
+	"github.com/dimetron/pi-go/internal/permission"
+	"github.com/dimetron/pi-go/internal/run"
 	"github.com/dimetron/pi-go/internal/subagent"
 	"github.com/dimetron/pi-go/internal/tools"
 )
@@ -71,6 +74,27 @@ type Options struct {
 	ExtraTools []adktool.Tool
 	Toolsets   []adktool.Toolset
 
+	// Sessions is the session service the agent will persist to. With it,
+	// Build installs the run session's model callbacks (see [RunDeps]); the
+	// same service must be given to agent.Config.SessionService. Nil leaves
+	// them out, and Runtime.Run is then nil.
+	Sessions adksession.Service
+	// MaxSteps is the model-call allowance of one user input: 0 uses
+	// Config.MaxSteps, then the run session's default; negative is unlimited.
+	MaxSteps int
+
+	// Approver answers "ask" permission rules (TUI prompt, ACP
+	// RequestPermission). Nil means every "ask" is a denial, which is what
+	// headless modes, pirpc/jsonrpc and A2A want. It is never called for
+	// ACP/codex subagents: they run their own tools and are not covered.
+	Approver permission.Approver
+	// PermissionStore is where "always" answers persist. Empty uses
+	// permission.StorePath(); a front end or test may point it elsewhere.
+	PermissionStore string
+	// Logf receives permission diagnostics. It must not write to stdout or
+	// stderr (the TUI owns them); nil drops them.
+	Logf func(format string, args ...any)
+
 	// Warn reports a non-fatal problem (optional tool construction failed).
 	// Nil logs through slog. The TUI must pass a no-op: stderr is its screen.
 	Warn func(format string, args ...any)
@@ -81,6 +105,16 @@ type Runtime struct {
 	Tools    []adktool.Tool
 	Toolsets []adktool.Toolset
 	Callbacks
+	// Run drives the agent through internal/run; nil when Options.Sessions
+	// was not set. A nil *RunDeps is valid for NewSession.
+	Run *RunDeps
+	// Permission is the policy installed last in the before-tool chain.
+	Permission *permission.Policy
+	// Background owns the background subagent runs; nil without an
+	// Orchestrator. The front end connects it: SetSink(run.BackgroundSink(sess))
+	// for a long-lived session, HoldResults for a request-scoped protocol, and
+	// Shutdown on every exit path.
+	Background *tools.BackgroundRegistry
 }
 
 // Build assembles the tool list and callback chains. Tool order: core, bash
@@ -108,8 +142,10 @@ func Build(o Options) (*Runtime, error) {
 	}
 	all = append(all, bashCtl...)
 
+	var bg *tools.BackgroundRegistry
 	if o.Orchestrator != nil {
-		agentTools, aErr := tools.AgentTools(o.Orchestrator, o.AgentEvent)
+		bg = tools.NewBackgroundRegistry()
+		agentTools, aErr := tools.AgentTools(o.Orchestrator, o.AgentEvent, tools.WithBackground(bg))
 		if aErr != nil {
 			return nil, fmt.Errorf("creating agent tools: %w", aErr)
 		}
@@ -133,17 +169,34 @@ func Build(o Options) (*Runtime, error) {
 		all = append(all, lspTools...)
 	}
 
+	pol, err := newPolicy(o)
+	if err != nil {
+		if bg != nil {
+			bg.Shutdown()
+		}
+		return nil, err
+	}
 	cbOpts := CallbackOptions{
-		Config:   o.Config,
-		Provider: o.Provider,
-		Sandbox:  o.Sandbox,
-		LSP:      o.LSP,
-		Reporter: o.ToolReporter,
+		Permission: pol.BeforeToolCallback(),
+		Config:     o.Config,
+		Provider:   o.Provider,
+		Sandbox:    o.Sandbox,
+		LSP:        o.LSP,
+		Reporter:   o.ToolReporter,
 	}
 	if o.MemoryRecorder != nil {
 		cbOpts.Memory = o.MemoryRecorder.AfterTool
 	}
-	return &Runtime{Tools: all, Toolsets: o.Toolsets, Callbacks: BuildCallbacks(cbOpts)}, nil
+	rt := &Runtime{Tools: all, Toolsets: o.Toolsets, Callbacks: BuildCallbacks(cbOpts), Permission: pol, Background: bg}
+	if o.Sessions != nil {
+		var effects run.CallEffectFunc
+		if o.Orchestrator != nil {
+			effects = SubagentEffects(o.Orchestrator)
+		}
+		rt.Run = wireRun(&rt.Callbacks, o.Sessions, ResolveMaxSteps(o.Config, o.MaxSteps), effects)
+		rt.Run.Background = bg
+	}
+	return rt, nil
 }
 
 // MCPServerConfigs converts cfg.MCP servers to the extension's form.
@@ -180,4 +233,28 @@ func BuildToolsets(cfg config.Config) []adktool.Toolset {
 		toolsets = append(toolsets, tools.NewLLMSCachedToolset(llms))
 	}
 	return toolsets
+}
+
+// newPolicy builds the permission policy from the user's and (trusted)
+// project's rules. A malformed rule fails startup with the rule named, rather
+// than being ignored.
+func newPolicy(o Options) (*permission.Policy, error) {
+	store := o.PermissionStore
+	if store == "" {
+		if p, err := permission.StorePath(); err == nil {
+			store = p
+		}
+	}
+	pol, err := permission.New(permission.Options{
+		Cwd:          o.Sandbox.Dir(),
+		UserRules:    o.Config.Permissions,
+		ProjectRules: o.Config.ProjectPermissions,
+		Approver:     o.Approver,
+		StorePath:    store,
+		Logf:         o.Logf,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("invalid permissions config: %w", err)
+	}
+	return pol, nil
 }

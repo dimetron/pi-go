@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"fmt"
-	"iter"
 	"log/slog"
 	"os"
 	"strings"
@@ -28,6 +27,7 @@ import (
 	"github.com/dimetron/pi-go/internal/memory"
 	"github.com/dimetron/pi-go/internal/otel"
 	"github.com/dimetron/pi-go/internal/provider"
+	"github.com/dimetron/pi-go/internal/run"
 	pisession "github.com/dimetron/pi-go/internal/session"
 	"github.com/dimetron/pi-go/internal/subagent"
 	"github.com/dimetron/pi-go/internal/tools"
@@ -65,10 +65,16 @@ type RuntimeConfig struct {
 type piSessionState struct {
 	mu          sync.Mutex // serializes turns, which share the agent and bash output sink
 	agent       *piagent.Agent
-	sessionID   string // ADK session ID — reused across turns for history continuity
+	sess        *run.Session // drives every turn: retry, budget, loop and overflow recovery
+	sessionID   string       // ADK session ID — reused across turns for history continuity
 	streamProxy *streamProxy
 	bashSup     *tools.BashSupervisor
-	cleanup     func()
+	approver    *acpApprover
+	// background holds results of background subagents that finish between
+	// prompts (nil when the session has no subagent tool); they are put in
+	// front of the next prompt.
+	background *tools.BackgroundRegistry
+	cleanup    func()
 }
 
 // streamProxy implements extension.ToolCallReporter and forwards to the
@@ -125,20 +131,45 @@ func NewPromptHandler(rt RuntimeConfig) PromptHandler {
 	var mu sync.Mutex
 	sessions := map[string]*piSessionState{}
 
-	return func(ctx context.Context, turn PromptTurn) (PromptResult, error) {
+	return promptHandler(func(ctx context.Context, turn PromptTurn) (*piSessionState, error) {
 		mu.Lock()
 		ps := sessions[turn.SessionID]
 		mu.Unlock()
+		if ps != nil {
+			return ps, nil
+		}
+		ps, err := initPiSessionState(ctx, rt, turn)
+		if err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		sessions[turn.SessionID] = ps
+		mu.Unlock()
+		return ps, nil
+	})
+}
 
-		if ps == nil {
-			var err error
-			ps, err = initPiSessionState(ctx, rt, turn)
-			if err != nil {
-				return PromptResult{}, err
-			}
-			mu.Lock()
-			sessions[turn.SessionID] = ps
-			mu.Unlock()
+// NewPromptHandlerFor serves every turn from one prepared agent and run
+// session, for callers that build their own runtime (embedding, tests). deps
+// carries the Hub the agent was built with; nil gives the session no Hub.
+func NewPromptHandlerFor(ag *piagent.Agent, sessionID string, deps *appinit.RunDeps) (PromptHandler, error) {
+	sess, err := deps.NewSession(ag, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	ps := &piSessionState{
+		agent: ag, sess: sess, sessionID: sessionID,
+		streamProxy: &streamProxy{}, bashSup: tools.NewBashSupervisor(),
+	}
+	return promptHandler(func(context.Context, PromptTurn) (*piSessionState, error) { return ps, nil }), nil
+}
+
+// promptHandler runs a turn on the session state state returns for it.
+func promptHandler(state func(context.Context, PromptTurn) (*piSessionState, error)) PromptHandler {
+	return func(ctx context.Context, turn PromptTurn) (PromptResult, error) {
+		ps, err := state(ctx, turn)
+		if err != nil {
+			return PromptResult{}, err
 		}
 
 		ps.mu.Lock()
@@ -148,6 +179,10 @@ func NewPromptHandler(rt RuntimeConfig) PromptHandler {
 		stream := adapter.New(turn.Updater)
 		finishTurn := ps.beginTurnStream(ctx, stream)
 		defer finishTurn()
+		if ps.approver != nil {
+			ps.approver.swap(turn.Updater)
+			defer ps.approver.swap(nil)
+		}
 
 		return runPromptTurn(ctx, turn, ps, stream)
 	}
@@ -183,7 +218,14 @@ func initPiSessionState(ctx context.Context, rt RuntimeConfig, turn PromptTurn) 
 		return nil, err
 	}
 
-	res, err := buildSessionResources(ctx, rt, cfg, turn, cwd, providerName, llm, span)
+	// The run session's Hub writes steer messages through the session service,
+	// so the agent and the Hub must share one. Without a persistent service
+	// each ACP session keeps its own in-memory transcript.
+	sessionSvc := rt.SessionService
+	if sessionSvc == nil {
+		sessionSvc = adksession.InMemoryService()
+	}
+	res, err := buildSessionResources(ctx, rt, cfg, sessionSvc, turn, cwd, providerName, llm, span)
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +237,7 @@ func initPiSessionState(ctx context.Context, rt RuntimeConfig, turn PromptTurn) 
 		Tools:                res.runtime.Tools,
 		Toolsets:             res.runtime.Toolsets,
 		Instruction:          instruction,
-		SessionService:       rt.SessionService,
+		SessionService:       sessionSvc,
 		WorkingDir:           cwd,
 		Version:              rt.Version,
 		BeforeToolCallbacks:  res.runtime.BeforeTool,
@@ -216,14 +258,27 @@ func initPiSessionState(ctx context.Context, rt RuntimeConfig, turn PromptTurn) 
 	span.SetAttributes(attribute.Bool("session.resumed", resumed))
 	res.memory.arm(ctx, sessionID)
 
-	installAutoCompact(ctx, rt, cfg, ag, llm, tokenTracker, res.runtime.Deduper)
+	res.runtime.Run.Compact = autocompact.ForceCompact(
+		installAutoCompact(ctx, rt, cfg, ag, llm, tokenTracker, res.runtime.Deduper))
 
+	sess, err := res.runtime.Run.NewSession(ag, sessionID)
+	if err != nil {
+		res.cleanup()
+		return nil, fmt.Errorf("starting run session: %w", err)
+	}
+	cleanup := res.cleanup
 	return &piSessionState{
 		agent:       ag,
+		sess:        sess,
 		sessionID:   sessionID,
 		streamProxy: res.proxy,
 		bashSup:     res.bashSup,
-		cleanup:     res.cleanup,
+		approver:    res.approver,
+		background:  res.runtime.Background,
+		cleanup: func() {
+			sess.Stop(run.StopShutdown)
+			cleanup()
+		},
 	}, nil
 }
 
@@ -247,9 +302,9 @@ func installAutoCompact(
 	llm adkmodel.LLM,
 	tracker *guardrail.Tracker,
 	deduper *tools.ResultDeduper,
-) {
+) autocompact.Deps {
 	svc, _ := rt.SessionService.(*pisession.FileService)
-	hook := autocompact.BuildHook(autocompact.Deps{
+	deps := autocompact.Deps{
 		SessionSvc:    svc,
 		Tracker:       tracker,
 		Deduper:       deduper,
@@ -261,10 +316,11 @@ func installAutoCompact(
 		Notify: func(msg string) {
 			slog.InfoContext(ctx, "acp-server: auto-compact", "outcome", msg)
 		},
-	})
-	if hook != nil {
+	}
+	if hook := autocompact.BuildHook(deps); hook != nil {
 		ag.SetPreTurnHook(hook)
 	}
+	return deps
 }
 
 // openPiSession settles the ADK session a turn runs in and reports whether it
@@ -426,6 +482,8 @@ type sessionResources struct {
 	runtime *appinit.Runtime
 	proxy   *streamProxy
 	bashSup *tools.BashSupervisor
+	// approver answers permission "ask" rules through the current turn's peer.
+	approver *acpApprover
 	// memory arms observation recording once the session id is known.
 	memory  *sessionMemory
 	cleanup func()
@@ -453,7 +511,7 @@ func (m *sessionMemory) arm(ctx context.Context, sessionID string) {
 // LSP manager and memory, then hands them to appinit.Build, the same
 // composition root the CLI and TUI use. On failure it releases whatever it had
 // already opened.
-func buildSessionResources(ctx context.Context, rt RuntimeConfig, cfg config.Config, turn PromptTurn, cwd, providerName string, llm adkmodel.LLM, span trace.Span) (*sessionResources, error) {
+func buildSessionResources(ctx context.Context, rt RuntimeConfig, cfg config.Config, sessions adksession.Service, turn PromptTurn, cwd, providerName string, llm adkmodel.LLM, span trace.Span) (*sessionResources, error) {
 	sandboxRoot := cwd
 	if rt.SandboxRootFunc != nil {
 		sandboxRoot = rt.SandboxRootFunc(turn)
@@ -497,12 +555,14 @@ func buildSessionResources(ctx context.Context, rt RuntimeConfig, cfg config.Con
 	// instance is shared across turns.
 	proxy := &streamProxy{}
 	res.proxy = proxy
+	res.approver = &acpApprover{}
 
 	built, err := appinit.Build(appinit.Options{
 		Config:         cfg,
 		Provider:       providerName,
 		Sandbox:        sandbox,
 		BashSup:        bashSup,
+		Sessions:       sessions,
 		Orchestrator:   orch,
 		AgentEvent:     func(agentID, eventType, content string) {},
 		LSP:            lspMgr,
@@ -510,6 +570,8 @@ func buildSessionResources(ctx context.Context, rt RuntimeConfig, cfg config.Con
 		MemoryStore:    res.memory.store,
 		MemoryRecorder: res.memory.recorder,
 		ToolReporter:   proxy,
+		Approver:       res.approver,
+		Logf:           func(format string, args ...any) { slog.Debug(fmt.Sprintf(format, args...)) },
 		Toolsets:       buildToolsetsFromCfg(cfg, rt.KagentTools),
 		Warn:           func(format string, args ...any) { slog.Warn(fmt.Sprintf(format, args...)) },
 	})
@@ -518,6 +580,17 @@ func buildSessionResources(ctx context.Context, rt RuntimeConfig, cfg config.Con
 		return nil, err
 	}
 	res.runtime = built
+	if built.Background != nil {
+		// A prompt is request-scoped: there is no channel for a turn that
+		// starts after its response, so a finished background run is held and
+		// goes in front of the next prompt (runPromptTurn).
+		built.Background.HoldResults()
+		prev := res.cleanup
+		res.cleanup = func() {
+			built.Background.Shutdown() // kill children before the sandbox closes
+			prev()
+		}
+	}
 	return res, nil
 }
 
@@ -538,31 +611,80 @@ func newSessionOrchestrator(rt RuntimeConfig, cfg config.Config, cwd string) *su
 	return orch
 }
 
-// runPromptTurn runs one prompt turn against the cached pi session.
+// runPromptTurn runs one prompt turn on the cached run session and renders its
+// events to the ACP stream. The stop reason follows how the turn ended, so a
+// client can tell a finished answer from a spent step allowance or a reply cut
+// off at the output limit.
 func runPromptTurn(ctx context.Context, turn PromptTurn, ps *piSessionState, stream *adapter.Stream) (PromptResult, error) {
-	retryCfg := piagent.DefaultRetryConfig()
-	for ev, err := range piagent.WithRetry(retryCfg, func() iter.Seq2[*adksession.Event, error] {
-		return ps.agent.RunStreaming(ctx, ps.sessionID, turn.Prompt)
-	}) {
-		if err != nil {
-			if ctx.Err() != nil {
+	events, detach := ps.sess.Subscribe()
+	defer detach()
+	prompt := turn.Prompt
+	if ps.background != nil {
+		prompt = run.FormatHeldBackground(ps.background.DrainHeld()) + prompt
+	}
+	if err := ps.sess.Submit(run.Input{Text: prompt}, run.FollowUp); err != nil {
+		return PromptResult{}, fmt.Errorf("agent run: %w", err)
+	}
+	// Canceled mid-turn: stop the input, and if it never started, stop waiting.
+	gone := make(chan struct{})
+	defer context.AfterFunc(ctx, func() {
+		ps.sess.Stop(run.StopUser)
+		<-ps.sess.Idle()
+		close(gone)
+	})()
+	for {
+		var ev run.Event
+		select {
+		case e, ok := <-events:
+			if !ok {
 				return PromptResult{FinalText: stream.Final(), StopReason: acp.StopReasonCancelled}, nil
 			}
-			return PromptResult{}, fmt.Errorf("agent run: %w", err)
+			ev = e
+		case <-gone:
+			return PromptResult{FinalText: stream.Final(), StopReason: acp.StopReasonCancelled}, nil
 		}
-		// Without this a provider failure ends the turn with StopReasonEndTurn
-		// and empty text, and the ACP client shows nothing. See EventError.
-		if evErr := piagent.EventError(ev); evErr != nil {
-			return PromptResult{}, fmt.Errorf("agent run: %w", evErr)
+		if text, ok := run.NoticeText(ev); ok {
+			if err := stream.OnNotice(ctx, text); err != nil {
+				return PromptResult{}, fmt.Errorf("stream notice: %w", err)
+			}
+			continue
 		}
-		if err := stream.OnEvent(ctx, ev); err != nil {
-			return PromptResult{}, fmt.Errorf("stream event: %w", err)
+		switch ev.Kind {
+		case run.KindEvent:
+			if err := stream.OnEvent(ctx, ev.Session); err != nil {
+				return PromptResult{}, fmt.Errorf("stream event: %w", err)
+			}
+		case run.KindTurnEnd:
+			return turnResult(ev, stream)
 		}
 	}
-	if ctx.Err() != nil {
-		return PromptResult{FinalText: stream.Final(), StopReason: acp.StopReasonCancelled}, nil
+}
+
+// turnResult maps how a turn ended to the prompt result. A provider failure or
+// a loop the model could not be talked out of is an error, so the client shows
+// it rather than an empty answer.
+func turnResult(ev run.Event, stream *adapter.Stream) (PromptResult, error) {
+	res := PromptResult{FinalText: stream.Final(), StopReason: StopReasonFor(ev.Outcome)}
+	if ev.Err != nil {
+		return PromptResult{}, fmt.Errorf("agent run: %w", ev.Err)
 	}
-	return PromptResult{FinalText: stream.Final(), StopReason: acp.StopReasonEndTurn}, nil
+	return res, nil
+}
+
+// StopReasonFor maps a run outcome to the ACP stop reason. The A2A server
+// reads the same reason to pick the task state.
+func StopReasonFor(o run.Outcome) acp.StopReason {
+	switch o {
+	case run.OutcomeBudget, run.OutcomeLoop:
+		return acp.StopReasonMaxTurnRequests
+	case run.OutcomeTruncated:
+		return acp.StopReasonMaxTokens
+	case run.OutcomeRefused:
+		return acp.StopReasonRefusal
+	case run.OutcomeStopped:
+		return acp.StopReasonCancelled
+	}
+	return acp.StopReasonEndTurn
 }
 
 func providerEnvVar(p string) string {

@@ -85,3 +85,39 @@ func TestTruncatedReplyIsRenderedOnceThroughStreamDedup(t *testing.T) {
 		t.Errorf("rendered text %q shows the cut text %d times", got, strings.Count(got, "partial answ"))
 	}
 }
+
+// A front end that renders both the events and the notices must show a cut-off
+// once: the note stays in the history for the model but is not forwarded.
+func TestTruncationNoteIsNotForwardedToFrontEnds(t *testing.T) {
+	rec := &runtest.Recorder{}
+	r := newRig(t, rigOpts{
+		steps: runtest.Script(runtest.Cut("partial answ", "work", "a"), runtest.Reply("the rest")),
+		tools: []tool.Tool{rec.Tool(t, "work")},
+	})
+	r.run("go")
+	for _, e := range r.snapshot() {
+		if e.Kind != run.KindEvent || e.Session.Content == nil {
+			continue
+		}
+		for _, p := range e.Session.Content.Parts {
+			if strings.Contains(p.Text, "its tool call was not executed") {
+				t.Errorf("the note was forwarded to the front end: %q", p.Text)
+			}
+		}
+	}
+	if r.count(run.KindTruncated) != 1 {
+		t.Errorf("notices = %d, want 1", r.count(run.KindTruncated))
+	}
+	inHistory := false
+	for _, ev := range r.agent.Events(t) {
+		if ev.Content == nil {
+			continue
+		}
+		for _, p := range ev.Content.Parts {
+			inHistory = inHistory || strings.Contains(p.Text, "its tool call was not executed")
+		}
+	}
+	if !inHistory {
+		t.Error("the model's history lost the note")
+	}
+}

@@ -10,6 +10,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	adkagent "google.golang.org/adk/v2/agent"
+	adksession "google.golang.org/adk/v2/session"
 	adktool "google.golang.org/adk/v2/tool"
 
 	"github.com/dimetron/pi-go/internal/config"
@@ -65,7 +66,7 @@ func newWiredSession(t *testing.T) *sessionResources {
 
 	on := true
 	cfg := config.Config{Memory: &config.MemoryConfig{Enabled: &on, DBPath: home + "/mem.db"}}
-	res, err := buildSessionResources(context.Background(), RuntimeConfig{}, cfg, PromptTurn{CWD: cwd}, cwd, "anthropic", nil, span)
+	res, err := buildSessionResources(context.Background(), RuntimeConfig{}, cfg, adksession.InMemoryService(), PromptTurn{CWD: cwd}, cwd, "anthropic", nil, span)
 	if err != nil {
 		t.Fatalf("buildSessionResources: %v", err)
 	}
@@ -82,6 +83,9 @@ func TestACPSession_HasComposedChainWithDedupAndCompactor(t *testing.T) {
 	}
 	if rt.Deduper == nil || rt.CompactMetrics == nil {
 		t.Fatal("ACP session has no deduper/compactor metrics: the chain is not the shared one")
+	}
+	if rt.Run == nil || rt.Run.Hub == nil {
+		t.Error("ACP session has no run Hub: the step budget, steering and truncation guard are off")
 	}
 	if len(rt.BeforeModel) == 0 || len(rt.AfterModel) == 0 {
 		t.Error("ACP session lacks the LLM tracing callbacks")
