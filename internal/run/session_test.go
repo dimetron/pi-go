@@ -94,7 +94,9 @@ func TestStopCancelsAndKeepsSessionUsable(t *testing.T) {
 		runtest.After(30*time.Second, runtest.Reply("never")), runtest.Reply("after stop"))})
 	r.submit("slow")
 	r.submit("queued") // must be dropped by Stop
-	time.Sleep(100 * time.Millisecond)
+	// Stop only once the first call is in the model: stopped any earlier, it
+	// never takes its step, and "again" would get the 30s reply instead.
+	waitFor(t, "the model to be reached", func() bool { return r.agent.Model.Calls() > 0 })
 	r.sess.Stop(run.StopUser)
 	r.waitEnd(1)
 	if got := r.outcome(); got != run.OutcomeStopped {
