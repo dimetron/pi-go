@@ -48,6 +48,10 @@ func TestIsOTELPortAvailableWhenListening(t *testing.T) {
 // run is main's body. A CLI error must be reported on stderr and produce a
 // non-zero exit code; a clean run must exit 0 after flushing traces.
 func TestRun_ExitCodes(t *testing.T) {
+	// run starts in the repository, whose own .pi-go files are not approved on
+	// a CI machine; without the override it reports them on stderr.
+	t.Setenv("PI_TRUST_PROJECT", "1")
+
 	t.Run("success", func(t *testing.T) {
 		var stderr bytes.Buffer
 		code := run(&stderr, func() error { return nil })

@@ -49,6 +49,11 @@ func main() {
 // testable without spawning a process or running the real cobra command tree.
 // It returns the exit code.
 func run(stderr io.Writer, execute func() error) int {
+	// Ask about unapproved project configuration first: the .env load below is
+	// the earliest point a repository's own files could change what pi does.
+	cli.LoadHomeDotEnv()
+	cli.EnsureProjectTrust(os.Stdin, stderr, cli.TrustPromptPossible(), os.Args[1:])
+
 	// Load ~/.pi-go/.env and project .pi-go/.env before any CLI/provider setup
 	// reads API keys or OTEL settings from the process environment.
 	cli.LoadDotEnv()

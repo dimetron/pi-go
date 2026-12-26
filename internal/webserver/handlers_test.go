@@ -24,19 +24,22 @@ func TestHandler_HandleCreatePair(t *testing.T) {
 	}
 
 	// Decode into a map, not PairResponse: the point of the assertion is that
-	// no "token" key reaches an unauthenticated caller, and a typed decode
+	// no credential key reaches an unauthenticated caller, and a typed decode
 	// would silently drop one if it came back.
 	var resp map[string]any
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
 
-	code, _ := resp["code"].(string)
-	if len(code) != 6 {
-		t.Errorf("expected 6-digit code, got %q", code)
+	if resp["status"] != string(PairStatusPending) {
+		t.Errorf("expected status pending, got %v", resp["status"])
 	}
-	if _, ok := resp["token"]; ok {
-		t.Errorf("pair response leaked a token: %v", resp["token"])
+	// The code is what /api/pair/submit exchanges for a session, so it is as
+	// secret as the token.
+	for _, k := range []string{"code", "token"} {
+		if _, ok := resp[k]; ok {
+			t.Errorf("pair response leaked %q: %v", k, resp[k])
+		}
 	}
 	if _, present := resp["qr"]; present {
 		t.Error("response still carries a qr field")

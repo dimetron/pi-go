@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -268,5 +269,42 @@ func TestSpawner_DefaultBinary(t *testing.T) {
 	s2 := NewSpawner("/usr/local/bin/pi")
 	if s2.PiBinary != "/usr/local/bin/pi" {
 		t.Errorf("expected custom binary, got %q", s2.PiBinary)
+	}
+}
+
+// The agent definition's tool list has to reach the child as --tools: the
+// child enforces it, and a list that is only in the system prompt is a request
+// the model is free to ignore.
+func TestSpawnArgsPassToolAllowlist(t *testing.T) {
+	args := spawnArgs(SpawnOpts{Prompt: "look around", Tools: []string{"read", "grep", "find"}})
+	idx := slices.Index(args, "--tools")
+	if idx < 0 || idx+1 >= len(args) || args[idx+1] != "read,grep,find" {
+		t.Fatalf("args = %v, want --tools read,grep,find", args)
+	}
+	if args[len(args)-1] != "look around" {
+		t.Errorf("prompt is not the last argument: %v", args)
+	}
+
+	if args := spawnArgs(SpawnOpts{Prompt: "p"}); slices.Contains(args, "--tools") {
+		t.Errorf("--tools passed for an agent with no tool list: %v", args)
+	}
+}
+
+func TestAgentToolAllowlist(t *testing.T) {
+	if got := agentToolAllowlist(AgentConfig{Name: "free"}); got != nil {
+		t.Errorf("no tools line gave %v, want nil (unrestricted)", got)
+	}
+	got := agentToolAllowlist(AgentConfig{Tools: []string{"read"}, LSP: "full"})
+	if !slices.Equal(got, []string{"read", "lsp-*"}) {
+		t.Errorf("lsp: full gave %v, want read plus lsp-*", got)
+	}
+	got = agentToolAllowlist(AgentConfig{Tools: []string{"read"}, LSP: "off"})
+	if !slices.Equal(got, []string{"read"}) {
+		t.Errorf("lsp: off gave %v, want read only", got)
+	}
+	// "tools: []" parses to the single entry "[]", which the child reads as
+	// "no tools" — it must not collapse to nil, which would mean all of them.
+	if got := agentToolAllowlist(AgentConfig{Tools: parseAgentToolList("[]")}); len(got) != 1 {
+		t.Errorf(`"tools: []" gave %v, want one explicit-none entry`, got)
 	}
 }

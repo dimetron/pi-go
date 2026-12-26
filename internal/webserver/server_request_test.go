@@ -6,28 +6,22 @@ import (
 	"time"
 )
 
-func TestRequestOriginAndHost_ForwardedHeaders(t *testing.T) {
+func TestEffectiveHost_ForwardedHeaders(t *testing.T) {
+	s := NewServerV2(Config{Addr: "127.0.0.1:0", PairingTimeout: time.Minute, AllowedHosts: []string{"example.com"}})
 	req := httptest.NewRequest("POST", "http://127.0.0.1:8080/api/pair", nil)
 	req.Header.Set("X-Forwarded-Proto", "https")
 	req.Header.Set("X-Forwarded-Host", "example.com")
 
-	origin, host := requestOriginAndHost(req)
-	if origin != "https://example.com" {
-		t.Fatalf("unexpected origin: %q", origin)
-	}
-	if host != "example.com" {
+	if host := s.effectiveHost(req); host != "example.com" {
 		t.Fatalf("unexpected host: %q", host)
 	}
 }
 
-func TestRequestOriginAndHost_DefaultsToRequestHost(t *testing.T) {
+func TestEffectiveHost_DefaultsToRequestHostWithPort(t *testing.T) {
+	s := NewServerV2(Config{Addr: "127.0.0.1:0", PairingTimeout: time.Minute})
 	req := httptest.NewRequest("POST", "http://127.0.0.1:8080/api/pair", nil)
 
-	origin, host := requestOriginAndHost(req)
-	if origin != "http://127.0.0.1:8080" {
-		t.Fatalf("unexpected origin: %q", origin)
-	}
-	if host != "127.0.0.1:8080" {
+	if host := s.effectiveHost(req); host != "127.0.0.1:8080" {
 		t.Fatalf("unexpected host: %q", host)
 	}
 }

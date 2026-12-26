@@ -476,6 +476,7 @@ func (o *Orchestrator) Spawn(ctx context.Context, input SpawnInput) (<-chan Even
 		Insecure:    o.Insecure,
 		Headers:     o.Headers,
 		LSP:         agent.LSP,
+		Tools:       agentToolAllowlist(agent),
 	}
 
 	proc, err := o.dispatchSpawn(ctx, spawnOpts, agent.Name)
@@ -926,4 +927,19 @@ func uniqueNano() int64 {
 			return now
 		}
 	}
+}
+
+// agentToolAllowlist is the --tools value for an agent: its declared tools,
+// plus the language-server tools when the definition turns LSP on — `lsp:` is
+// its own switch, and an agent that sets it expects those tools without
+// listing each one.
+func agentToolAllowlist(agent AgentConfig) []string {
+	if len(agent.Tools) == 0 {
+		return nil
+	}
+	allow := append([]string(nil), agent.Tools...)
+	if agent.LSP != "" && agent.LSP != "off" {
+		allow = append(allow, "lsp-*")
+	}
+	return allow
 }

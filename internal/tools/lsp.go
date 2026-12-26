@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -129,73 +130,73 @@ type ActionEntry struct {
 
 // --- Tool constructors ---
 
-func newLSPDiagnosticsTool(mgr *lsp.Manager) (tool.Tool, error) {
+func newLSPDiagnosticsTool(mgr *lsp.Manager, sb *Sandbox) (tool.Tool, error) {
 	return newTool("lsp-diagnostics",
 		`Get LSP diagnostics (errors, warnings) for a file.
 
 Returns compiler errors, type errors, and warnings from the language server. Use this to check a file for errors without editing it.`,
 		func(ctx agent.Context, input LSPFileInput) (LSPDiagnosticsOutput, error) {
-			return lspDiagnosticsHandler(ctx, mgr, input)
+			return lspDiagnosticsHandler(ctx, mgr, sb, input)
 		}, lspFileAliases)
 }
 
-func newLSPDefinitionTool(mgr *lsp.Manager) (tool.Tool, error) {
+func newLSPDefinitionTool(mgr *lsp.Manager, sb *Sandbox) (tool.Tool, error) {
 	return newTool("lsp-definition",
 		`Go to definition of a symbol at a given position.
 
 Returns the file and line where a function, type, variable, or other symbol is defined. Line and column are 0-based.`,
 		func(ctx agent.Context, input LSPPositionInput) (LSPLocationsOutput, error) {
-			return lspDefinitionHandler(ctx, mgr, input)
+			return lspDefinitionHandler(ctx, mgr, sb, input)
 		}, lspFileAliases)
 }
 
-func newLSPReferencesTool(mgr *lsp.Manager) (tool.Tool, error) {
+func newLSPReferencesTool(mgr *lsp.Manager, sb *Sandbox) (tool.Tool, error) {
 	return newTool("lsp-references",
 		`Find all references to a symbol at a given position.
 
 Returns all locations where the symbol at the given position is referenced, including the declaration. Line and column are 0-based.`,
 		func(ctx agent.Context, input LSPPositionInput) (LSPLocationsOutput, error) {
-			return lspReferencesHandler(ctx, mgr, input)
+			return lspReferencesHandler(ctx, mgr, sb, input)
 		}, lspFileAliases)
 }
 
-func newLSPHoverTool(mgr *lsp.Manager) (tool.Tool, error) {
+func newLSPHoverTool(mgr *lsp.Manager, sb *Sandbox) (tool.Tool, error) {
 	return newTool("lsp-hover",
 		`Get type information and documentation for a symbol at a given position.
 
 Returns the type signature and documentation for the symbol under the cursor. Line and column are 0-based.`,
 		func(ctx agent.Context, input LSPPositionInput) (LSPHoverOutput, error) {
-			return lspHoverHandler(ctx, mgr, input)
+			return lspHoverHandler(ctx, mgr, sb, input)
 		}, lspFileAliases)
 }
 
-func newLSPSymbolsTool(mgr *lsp.Manager) (tool.Tool, error) {
+func newLSPSymbolsTool(mgr *lsp.Manager, sb *Sandbox) (tool.Tool, error) {
 	return newTool("lsp-symbols",
 		`List all symbols (functions, types, variables) in a file.
 
 Returns an overview of the file's structure including function definitions, type declarations, constants, and variables with their line ranges.`,
 		func(ctx agent.Context, input LSPFileInput) (LSPSymbolsOutput, error) {
-			return lspSymbolsHandler(ctx, mgr, input)
+			return lspSymbolsHandler(ctx, mgr, sb, input)
 		}, lspFileAliases)
 }
 
-func newLSPWorkspaceSymbolTool(mgr *lsp.Manager) (tool.Tool, error) {
+func newLSPWorkspaceSymbolTool(mgr *lsp.Manager, sb *Sandbox) (tool.Tool, error) {
 	return newTool("lsp-workspace-symbol",
 		`Search for symbols across the entire project workspace.
 
 Returns symbols matching a query string from all source files, including functions, types, constants, and variables across modules. Useful for finding where a symbol is defined without knowing the file.`,
 		func(ctx agent.Context, input LSPWorkspaceSymbolInput) (LSPWorkspaceSymbolOutput, error) {
-			return lspWorkspaceSymbolHandler(ctx, mgr, input)
+			return lspWorkspaceSymbolHandler(ctx, mgr, sb, input)
 		}, nil)
 }
 
-func newLSPCodeActionTool(mgr *lsp.Manager) (tool.Tool, error) {
+func newLSPCodeActionTool(mgr *lsp.Manager, sb *Sandbox) (tool.Tool, error) {
 	return newTool("lsp-code-action",
 		`Get available code actions (quick fixes, refactorings) for a selection.
 
 Returns available code actions such as error fixes, imports, refactorings, and other quick fixes. The selection is given by start and end positions; lines and columns are 0-based.`,
 		func(ctx agent.Context, input LSPCodeActionInput) (LSPCodeActionOutput, error) {
-			return lspCodeActionHandler(ctx, mgr, input)
+			return lspCodeActionHandler(ctx, mgr, sb, input)
 		}, lspFileAliases)
 }
 
@@ -235,12 +236,12 @@ func ParseLSPMode(v string) (LSPMode, bool) {
 // (8171 calls vs 3), so the wide surface is not paying for itself.
 //
 // Use LSPFull to get the rest back; see ParseLSPMode.
-var minimalLSPBuilders = []func(*lsp.Manager) (tool.Tool, error){
+var minimalLSPBuilders = []func(*lsp.Manager, *Sandbox) (tool.Tool, error){
 	newLSPSymbolsTool,
 	newLSPDiagnosticsTool,
 }
 
-var fullLSPBuilders = []func(*lsp.Manager) (tool.Tool, error){
+var fullLSPBuilders = []func(*lsp.Manager, *Sandbox) (tool.Tool, error){
 	newLSPDiagnosticsTool,
 	newLSPDefinitionTool,
 	newLSPReferencesTool,
@@ -251,13 +252,17 @@ var fullLSPBuilders = []func(*lsp.Manager) (tool.Tool, error){
 }
 
 // LSPTools returns the default (minimal) LSP tool set.
-func LSPTools(mgr *lsp.Manager) ([]tool.Tool, error) {
-	return LSPToolsFor(mgr, LSPMin)
+//
+// sb confines the files the tools may name: the language server reads whatever
+// path it is given, so without it the model could have it open any file the
+// process can. A nil sb is not "unconfined" — every call is refused.
+func LSPTools(mgr *lsp.Manager, sb *Sandbox) ([]tool.Tool, error) {
+	return LSPToolsFor(mgr, sb, LSPMin)
 }
 
 // LSPToolsFor returns the LSP ADK tools for the given mode.
-func LSPToolsFor(mgr *lsp.Manager, mode LSPMode) ([]tool.Tool, error) {
-	var builders []func(*lsp.Manager) (tool.Tool, error)
+func LSPToolsFor(mgr *lsp.Manager, sb *Sandbox, mode LSPMode) ([]tool.Tool, error) {
+	var builders []func(*lsp.Manager, *Sandbox) (tool.Tool, error)
 	switch mode {
 	case LSPOff:
 		return nil, nil
@@ -269,7 +274,7 @@ func LSPToolsFor(mgr *lsp.Manager, mode LSPMode) ([]tool.Tool, error) {
 
 	result := make([]tool.Tool, 0, len(builders))
 	for _, b := range builders {
-		t, err := b(mgr)
+		t, err := b(mgr, sb)
 		if err != nil {
 			return nil, err
 		}
@@ -310,17 +315,21 @@ func getServerOrSkipForLanguage(mgr *lsp.Manager, lang string) (*lsp.Server, str
 	return srv, ""
 }
 
-func lspDiagnosticsHandler(_ agent.Context, mgr *lsp.Manager, input LSPFileInput) (LSPDiagnosticsOutput, error) {
-	srv, errMsg := getServerOrSkip(mgr, input.File)
+func lspDiagnosticsHandler(_ agent.Context, mgr *lsp.Manager, sb *Sandbox, input LSPFileInput) (LSPDiagnosticsOutput, error) {
+	file, err := lspConfineFile(sb, input.File)
+	if err != nil {
+		return LSPDiagnosticsOutput{File: input.File, Error: err.Error()}, nil
+	}
+	srv, errMsg := getServerOrSkip(mgr, file)
 	if errMsg != "" {
 		return LSPDiagnosticsOutput{File: input.File, Error: errMsg}, nil
 	}
 
 	// Trigger didOpen/didChange to prompt diagnostics push.
-	_, _ = srv.Diagnostics(context.Background(), input.File)
+	_, _ = srv.Diagnostics(context.Background(), file)
 
 	// Read cached diagnostics.
-	uri := fileURI(input.File)
+	uri := fileURI(file)
 	cached := mgr.CachedDiagnostics(uri)
 
 	return LSPDiagnosticsOutput{
@@ -354,13 +363,17 @@ func formatDiagnosticsForDisplay(file string, diags []lsp.Diagnostic) string {
 	return "⚠ " + strings.Join(lines, "\n⚠ ")
 }
 
-func lspDefinitionHandler(_ agent.Context, mgr *lsp.Manager, input LSPPositionInput) (LSPLocationsOutput, error) {
-	srv, errMsg := getServerOrSkip(mgr, input.File)
+func lspDefinitionHandler(_ agent.Context, mgr *lsp.Manager, sb *Sandbox, input LSPPositionInput) (LSPLocationsOutput, error) {
+	file, err := lspConfineFile(sb, input.File)
+	if err != nil {
+		return LSPLocationsOutput{Error: err.Error()}, nil
+	}
+	srv, errMsg := getServerOrSkip(mgr, file)
 	if errMsg != "" {
 		return LSPLocationsOutput{Error: errMsg}, nil
 	}
 
-	locs, err := srv.Definition(context.Background(), input.File, input.Line, input.Column)
+	locs, err := srv.Definition(context.Background(), file, input.Line, input.Column)
 	if err != nil {
 		return LSPLocationsOutput{Error: err.Error()}, nil
 	}
@@ -368,13 +381,17 @@ func lspDefinitionHandler(_ agent.Context, mgr *lsp.Manager, input LSPPositionIn
 	return LSPLocationsOutput{Locations: convertLocations(locs)}, nil
 }
 
-func lspReferencesHandler(_ agent.Context, mgr *lsp.Manager, input LSPPositionInput) (LSPLocationsOutput, error) {
-	srv, errMsg := getServerOrSkip(mgr, input.File)
+func lspReferencesHandler(_ agent.Context, mgr *lsp.Manager, sb *Sandbox, input LSPPositionInput) (LSPLocationsOutput, error) {
+	file, err := lspConfineFile(sb, input.File)
+	if err != nil {
+		return LSPLocationsOutput{Error: err.Error()}, nil
+	}
+	srv, errMsg := getServerOrSkip(mgr, file)
 	if errMsg != "" {
 		return LSPLocationsOutput{Error: errMsg}, nil
 	}
 
-	locs, err := srv.References(context.Background(), input.File, input.Line, input.Column)
+	locs, err := srv.References(context.Background(), file, input.Line, input.Column)
 	if err != nil {
 		return LSPLocationsOutput{Error: err.Error()}, nil
 	}
@@ -382,13 +399,17 @@ func lspReferencesHandler(_ agent.Context, mgr *lsp.Manager, input LSPPositionIn
 	return LSPLocationsOutput{Locations: convertLocations(locs)}, nil
 }
 
-func lspHoverHandler(_ agent.Context, mgr *lsp.Manager, input LSPPositionInput) (LSPHoverOutput, error) {
-	srv, errMsg := getServerOrSkip(mgr, input.File)
+func lspHoverHandler(_ agent.Context, mgr *lsp.Manager, sb *Sandbox, input LSPPositionInput) (LSPHoverOutput, error) {
+	file, err := lspConfineFile(sb, input.File)
+	if err != nil {
+		return LSPHoverOutput{Error: err.Error()}, nil
+	}
+	srv, errMsg := getServerOrSkip(mgr, file)
 	if errMsg != "" {
 		return LSPHoverOutput{Error: errMsg}, nil
 	}
 
-	result, err := srv.Hover(context.Background(), input.File, input.Line, input.Column)
+	result, err := srv.Hover(context.Background(), file, input.Line, input.Column)
 	if err != nil {
 		return LSPHoverOutput{Error: err.Error()}, nil
 	}
@@ -396,13 +417,17 @@ func lspHoverHandler(_ agent.Context, mgr *lsp.Manager, input LSPPositionInput) 
 	return LSPHoverOutput{Content: extractHoverContent(result)}, nil
 }
 
-func lspSymbolsHandler(_ agent.Context, mgr *lsp.Manager, input LSPFileInput) (LSPSymbolsOutput, error) {
-	srv, errMsg := getServerOrSkip(mgr, input.File)
+func lspSymbolsHandler(_ agent.Context, mgr *lsp.Manager, sb *Sandbox, input LSPFileInput) (LSPSymbolsOutput, error) {
+	file, err := lspConfineFile(sb, input.File)
+	if err != nil {
+		return LSPSymbolsOutput{File: input.File, Error: err.Error()}, nil
+	}
+	srv, errMsg := getServerOrSkip(mgr, file)
 	if errMsg != "" {
 		return LSPSymbolsOutput{File: input.File, Error: errMsg}, nil
 	}
 
-	symbols, err := srv.Symbols(context.Background(), input.File)
+	symbols, err := srv.Symbols(context.Background(), file)
 	if err != nil {
 		return LSPSymbolsOutput{File: input.File, Error: err.Error()}, nil
 	}
@@ -415,7 +440,7 @@ func lspSymbolsHandler(_ agent.Context, mgr *lsp.Manager, input LSPFileInput) (L
 	}, nil
 }
 
-func lspWorkspaceSymbolHandler(_ agent.Context, mgr *lsp.Manager, input LSPWorkspaceSymbolInput) (LSPWorkspaceSymbolOutput, error) {
+func lspWorkspaceSymbolHandler(_ agent.Context, mgr *lsp.Manager, _ *Sandbox, input LSPWorkspaceSymbolInput) (LSPWorkspaceSymbolOutput, error) {
 	// Get the first available server (workspace symbols don't require a specific file).
 	var srv *lsp.Server
 	var errMsg string
@@ -450,13 +475,17 @@ func lspWorkspaceSymbolHandler(_ agent.Context, mgr *lsp.Manager, input LSPWorks
 	return LSPWorkspaceSymbolOutput{Symbols: entries}, nil
 }
 
-func lspCodeActionHandler(_ agent.Context, mgr *lsp.Manager, input LSPCodeActionInput) (LSPCodeActionOutput, error) {
-	srv, errMsg := getServerOrSkip(mgr, input.File)
+func lspCodeActionHandler(_ agent.Context, mgr *lsp.Manager, sb *Sandbox, input LSPCodeActionInput) (LSPCodeActionOutput, error) {
+	file, err := lspConfineFile(sb, input.File)
+	if err != nil {
+		return LSPCodeActionOutput{File: input.File, Error: err.Error()}, nil
+	}
+	srv, errMsg := getServerOrSkip(mgr, file)
 	if errMsg != "" {
 		return LSPCodeActionOutput{File: input.File, Error: errMsg}, nil
 	}
 
-	actions, err := srv.CodeActions(context.Background(), input.File, input.StartLine, input.StartCol, input.EndLine, input.EndCol)
+	actions, err := srv.CodeActions(context.Background(), file, input.StartLine, input.StartCol, input.EndLine, input.EndCol)
 	if err != nil {
 		return LSPCodeActionOutput{File: input.File, Error: err.Error()}, nil
 	}
@@ -477,6 +506,33 @@ func lspCodeActionHandler(_ agent.Context, mgr *lsp.Manager, input LSPCodeAction
 }
 
 // --- Helpers ---
+
+// lspConfineFile resolves a model-supplied file through the sandbox and returns
+// the real path to hand the language server. The check is the sandbox's own
+// os.Root-backed one, not a string prefix test: a symlink that leaves the root
+// fails the Stat, and a protected path in an extra dir is refused. Symlinks that
+// stay inside are resolved here so the server opens what was checked rather than
+// a link that could be re-pointed afterwards.
+func lspConfineFile(sb *Sandbox, name string) (string, error) {
+	if sb == nil {
+		return "", errors.New("lsp tools have no sandbox; file access refused")
+	}
+	if name == "" {
+		return "", errors.New("file is required")
+	}
+	root, rel, err := sb.resolveToRoot(name)
+	if err != nil {
+		return "", err
+	}
+	if _, err := root.Stat(rel); err != nil {
+		return "", fmt.Errorf("file %q is not accessible inside the sandbox: %w", name, err)
+	}
+	dir := sb.dir
+	if root != sb.root {
+		dir = sb.extraDirOf(root)
+	}
+	return filepath.Join(dir, filepath.FromSlash(canonicalRel(root, rel))), nil
+}
 
 // fileURI converts a file path to a file:// URI (matching lsp package convention).
 func fileURI(path string) string {

@@ -270,6 +270,9 @@ func TestNewWiresRuntimeIntoTheAgent(t *testing.T) {
 // owns must not have started, so there is nothing to leak.
 func TestNewRejectsMalformedConfig(t *testing.T) {
 	isolate(t)
+	// An unapproved project config is skipped, not parsed; approve it so the
+	// parse error is what this test sees.
+	t.Setenv("PI_TRUST_PROJECT", "1")
 	workDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(workDir, ".pi-go"), 0o755); err != nil {
 		t.Fatal(err)

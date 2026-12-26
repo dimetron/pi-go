@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/dimetron/pi-go/internal/trust"
 )
 
 // MCPServersKey is the JSON key holding MCP server definitions in a standalone
@@ -238,6 +240,11 @@ func writeJSONDocument(path string, doc map[string]any) error {
 	}
 	data = append(data, '\n')
 
+	// The write below changes the file's content hash. When what it replaces
+	// was approved — or nothing was there — the result is the user's own edit
+	// and stays approved; an unapproved file stays unapproved.
+	wasTrusted := trust.WouldAllow(path)
+
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("creating %s: %w", dir, err)
@@ -264,5 +271,8 @@ func writeJSONDocument(path string, doc map[string]any) error {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("installing %s: %w", path, err)
 	}
+	// The file is written either way; failing to record the approval costs one
+	// prompt on the next start, which is not worth reporting the save as failed.
+	_ = trust.Regrant(path, wasTrusted)
 	return nil
 }

@@ -357,7 +357,7 @@ var errTestCount = errors.New("count failed")
 
 func TestSetupLSP(t *testing.T) {
 	t.Run("off registers nothing", func(t *testing.T) {
-		mgr, lspTools, err := setupLSP(LSPOff)
+		mgr, lspTools, err := setupLSP(LSPOff, nil)
 		if err != nil {
 			t.Fatalf("setupLSP(off): %v", err)
 		}
@@ -372,7 +372,7 @@ func TestSetupLSP(t *testing.T) {
 
 	for _, mode := range []LSPMode{LSPMin, LSPFull, LSPMode("nonsense")} {
 		t.Run(string(mode), func(t *testing.T) {
-			mgr, lspTools, err := setupLSP(mode)
+			mgr, lspTools, err := setupLSP(mode, nil)
 			if err != nil {
 				t.Fatalf("setupLSP(%q): %v", mode, err)
 			}

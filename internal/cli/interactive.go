@@ -274,8 +274,9 @@ func deferredInit(
 	})
 
 	// Append LSP tools.
-	if ps.lspTools != nil {
-		coreTools = append(coreTools, ps.lspTools...)
+	if ps.lspAvailable {
+		lt, _ := tools.LSPToolsFor(ps.lspMgr, sandbox, resolveLSPMode())
+		coreTools = append(coreTools, lt...)
 	}
 
 	coreTools, memStore, memRecorder := appendDeferredMemoryTools(cfg, cwd, coreTools)
@@ -455,7 +456,7 @@ func deferredInitCoreTools(sandboxRoot, worktreeDir string, res *initResources) 
 
 	// Allow agent tools to access ~/.pi-go/ (logs, sessions, config).
 	if home, hErr := os.UserHomeDir(); hErr == nil {
-		_ = sandbox.AddExtraDir(filepath.Join(home, ".pi-go"))
+		_ = sandbox.AddExtraDir(filepath.Join(home, ".pi-go"), tools.WithProtected(tools.PiHomeProtected()...))
 	}
 
 	// The supervisor is built here, before the UI event channel exists, because
@@ -490,8 +491,10 @@ type deferredParallelState struct {
 	diffRemoved  int
 
 	// LSP
-	lspMgr   *lsp.Manager
-	lspTools []adktool.Tool
+	lspMgr *lsp.Manager
+	// lspAvailable gates the LSP tools; they are built later, once the sandbox
+	// that confines the files they may name exists.
+	lspAvailable bool
 
 	// MCP
 	mcpToolsets []adktool.Toolset
@@ -531,13 +534,10 @@ func runDeferredInitPhase2(ctx context.Context, cfg config.Config, cwd string, s
 		// Only advertise the LSP tools when a server can actually answer them —
 		// see the matching note in cli.go. The manager itself is always kept:
 		// the after-tool callback and diagnostics plumbing cost nothing idle.
-		var lt []adktool.Tool
-		if mgr.AnyAvailable() {
-			lt, _ = tools.LSPToolsFor(mgr, resolveLSPMode())
-		}
+		avail := mgr.AnyAvailable()
 		ps.mu.Lock()
 		ps.lspMgr = mgr
-		ps.lspTools = lt
+		ps.lspAvailable = avail
 		ps.mu.Unlock()
 		send("lsp", true)
 	}()

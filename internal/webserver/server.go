@@ -67,7 +67,7 @@ func NewServerV2(cfg Config) *ServerV2 {
 
 	s.httpServer = &http.Server{
 		Addr:        cfg.Addr,
-		Handler:     s.loggingMiddleware(mux),
+		Handler:     s.loggingMiddleware(s.hostMiddleware(mux)),
 		ReadTimeout: 30 * time.Second,
 		IdleTimeout: 120 * time.Second,
 	}
@@ -164,36 +164,28 @@ func (s *ServerV2) handleCreatePair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The project is the operator's, fixed at startup. A project named in the
+	// request body is ignored: the caller is unauthenticated.
 	project := s.cfg.Project
 	if project == "" {
 		project = "."
 	}
 
-	if r.Method == http.MethodPost {
-		var req struct {
-			Project string `json:"project"`
-		}
-		if err := decodeJSON(r, &req); err != nil {
-			http.Error(w, fmt.Sprintf("Invalid request: %v", err), http.StatusBadRequest)
-			return
-		}
-		if req.Project != "" {
-			project = req.Project
-		}
-	}
-
-	origin, host := requestOriginAndHost(r)
-	pairURL := origin + "/pair"
-	pair, err := s.getOrCreateActivePair(project, host, pairURL)
+	pair, minted, err := s.getOrCreateActivePair(project)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Failed to create pair: %v", err), http.StatusInternalServerError)
 		return
 	}
+	// A pair minted here replaces one that expired or was used. Its code goes
+	// to the operator's terminal and nowhere else.
+	if minted && s.cfg.OnPairCode != nil {
+		s.cfg.OnPairCode(pair.Code)
+	}
 
-	// Only the wire fields: this endpoint answers unauthenticated callers, so
-	// pair.Token must not cross it. The caller proves it holds the code by
-	// posting it to /api/pair/submit, and gets the token back as a cookie.
-	writeJSON(w, PairResponse{Code: pair.Code})
+	// No code and no token: this endpoint answers unauthenticated callers, and
+	// the code is what /api/pair/submit turns into the session cookie. The page
+	// only needs to know a pair is waiting for the code the operator can see.
+	writeJSON(w, PairResponse{Status: PairStatusPending})
 }
 
 // handleStatus checks the status of a pairing token.
@@ -233,15 +225,15 @@ func (s *ServerV2) handleSubmitPairCode(w http.ResponseWriter, r *http.Request) 
 		respondPairSubmitError(w, r, "Missing pair code")
 		return
 	}
-	s.log.Info("pair code submitted", "code", code, "remote", r.RemoteAddr)
+	s.log.Info("pair code submitted", "remote", r.RemoteAddr)
 
 	token, err := s.approveActivePairCode(code)
 	if err != nil {
-		s.log.Warn("pair code rejected", "code", code, "err", err)
+		s.log.Warn("pair code rejected", "remote", r.RemoteAddr, "err", err)
 		respondPairSubmitError(w, r, "Invalid or expired pair code")
 		return
 	}
-	s.log.Info("pair code approved", "code", code)
+	s.log.Info("pair code approved", "remote", r.RemoteAddr)
 
 	// SameSite=Strict: this cookie authenticates a terminal that runs arbitrary
 	// commands, so it must never ride along with a request some other site
@@ -329,7 +321,7 @@ func (s *ServerV2) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Upgrade to WebSocket
-	upgrader := &websocket.Upgrader{CheckOrigin: checkSameOrigin}
+	upgrader := &websocket.Upgrader{CheckOrigin: s.checkSameOrigin}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -375,25 +367,70 @@ func writeJSON(w http.ResponseWriter, v interface{}) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func requestOriginAndHost(r *http.Request) (origin, host string) {
-	host = strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
-	if host == "" {
-		host = strings.TrimSpace(r.Host)
+// effectiveHost is the host the browser addressed. Behind a reverse proxy that
+// is X-Forwarded-Host, but the header is client-supplied, so it is believed
+// only when it names a host the operator listed in AllowedHosts.
+func (s *ServerV2) effectiveHost(r *http.Request) string {
+	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" && s.hostListed(fwd) {
+		return fwd
 	}
-	if host == "" {
-		host = "pi-go"
-	}
+	return strings.TrimSpace(r.Host)
+}
 
-	scheme := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
-	if scheme == "" {
-		if r.TLS != nil {
-			scheme = "https"
-		} else {
-			scheme = "http"
+// hostListed reports whether hostport names an AllowedHosts entry. An entry
+// without a port matches any port.
+func (s *ServerV2) hostListed(hostport string) bool {
+	name := hostOnly(hostport)
+	for _, allowed := range s.cfg.AllowedHosts {
+		allowed = strings.TrimSpace(allowed)
+		if allowed == "" {
+			continue
+		}
+		if strings.EqualFold(allowed, hostport) || strings.EqualFold(allowed, name) {
+			return true
 		}
 	}
+	return false
+}
 
-	return scheme + "://" + host, host
+// hostOnly strips the port and IPv6 brackets from a Host header value.
+func hostOnly(hostport string) string {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	return strings.Trim(host, "[]")
+}
+
+// hostAllowed is the DNS-rebinding guard. A page on evil.example can have its
+// name re-resolve to 127.0.0.1 and then talk to this server as a same-origin
+// page; the browser still sends "Host: evil.example", which is the one thing
+// the attacker cannot change. So a request is served only when its Host is an
+// IP literal (an address cannot be rebound), localhost, or a name the operator
+// listed. The price is that a LAN name such as mymac.local has to be passed
+// with --allowed-host.
+func (s *ServerV2) hostAllowed(hostport string) bool {
+	name := hostOnly(hostport)
+	if name == "" {
+		return false
+	}
+	if strings.EqualFold(name, "localhost") || net.ParseIP(name) != nil {
+		return true
+	}
+	return s.hostListed(hostport)
+}
+
+// hostMiddleware rejects requests addressed to a name this server does not
+// answer to. See hostAllowed.
+func (s *ServerV2) hostMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.hostAllowed(r.Host) {
+			s.log.Warn("request rejected: host not allowed", "host", r.Host, "remote", r.RemoteAddr)
+			http.Error(w, "Host not allowed. Restart pi serve with --allowed-host "+hostOnly(r.Host)+" to serve this name.", http.StatusMisdirectedRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // activePair is the server-side view of the pair currently on offer. It is
@@ -412,7 +449,7 @@ type activePair struct {
 // cannot be coerced by a web page the way a browser can. A browser on any other
 // origin is rejected: without this, any page the operator visits could open a
 // socket to the local terminal and drive it.
-func checkSameOrigin(r *http.Request) bool {
+func (s *ServerV2) checkSameOrigin(r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
 		return true
@@ -424,11 +461,26 @@ func checkSameOrigin(r *http.Request) bool {
 	}
 	// "null" (sandboxed iframe, file://) parses cleanly but has no host, so it
 	// can never match and is rejected here.
-	_, host := requestOriginAndHost(r)
-	return strings.EqualFold(u.Host, host)
+	return u.Host != "" && strings.EqualFold(u.Host, s.effectiveHost(r))
 }
 
-func (s *ServerV2) getOrCreateActivePair(project, host, pairURL string) (activePair, error) {
+// checkSameOrigin is the same rule for the upgraders that have no ServerV2 to
+// ask about a proxy: the Origin must name the host the request itself carries.
+func checkSameOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return u.Host != "" && strings.EqualFold(u.Host, strings.TrimSpace(r.Host))
+}
+
+// getOrCreateActivePair returns the pair on offer, minting one when the last
+// expired or was used. minted reports that the code is new.
+func (s *ServerV2) getOrCreateActivePair(project string) (pair activePair, minted bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -438,27 +490,26 @@ func (s *ServerV2) getOrCreateActivePair(project, host, pairURL string) (activeP
 			return activePair{
 				Code:  s.activePairCode,
 				Token: s.activePairToken,
-			}, nil
+			}, false, nil
 		}
 	}
 
 	code, token, err := s.pairingMgr.CreatePairWithContext(project)
 	if err != nil {
-		return activePair{}, err
+		return activePair{}, false, err
 	}
 	s.activePairCode = code
 	s.activePairToken = token
 	s.activeProject = project
 
-	// The terminal only prints the bootstrap code once. When that pair expires
-	// or is consumed a fresh code is minted here, so surface it or the operator
-	// has no way to learn the code the browser is now waiting on.
-	s.log.Info("pair code issued", "code", code, "project", project)
+	// The code is a credential, so it stays out of the log file; the caller
+	// hands it to the operator's terminal.
+	s.log.Info("pair code issued", "project", project)
 
 	return activePair{
 		Code:  code,
 		Token: token,
-	}, nil
+	}, true, nil
 }
 
 func (s *ServerV2) approveActivePairCode(code string) (string, error) {
@@ -482,7 +533,7 @@ func (s *ServerV2) BootstrapPair(project string) (string, string, error) {
 		project = "."
 	}
 
-	pair, err := s.getOrCreateActivePair(project, "pi-go", "")
+	pair, _, err := s.getOrCreateActivePair(project)
 	if err != nil {
 		return "", "", err
 	}

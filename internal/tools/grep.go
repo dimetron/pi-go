@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -126,11 +127,7 @@ type GrepMatch struct {
 }
 
 func newGrepTool(sb *Sandbox) (tool.Tool, error) {
-	grepToolName := "grep"
-	if rgAvailable {
-		grepToolName = "ripgrep"
-	}
-	return newTool(grepToolName, "Search file contents using a regex pattern. Supports glob filtering and case-insensitive search. Returns matching lines with file paths and line numbers.", func(_ agent.Context, input GrepInput) (GrepOutput, error) {
+	return newTool(SearchToolName(), "Search file contents using a regex pattern. Supports glob filtering and case-insensitive search. Returns matching lines with file paths and line numbers.", func(_ agent.Context, input GrepInput) (GrepOutput, error) {
 		return grepHandler(sb, input)
 	})
 }
@@ -266,8 +263,10 @@ func grepHandler(sb *Sandbox, input GrepInput) (GrepOutput, error) {
 		return GrepOutput{}, fmt.Errorf("path not found: %w", err)
 	}
 
-	// Try ripgrep first if available
-	if rgAvailable && !grepRGDisabled {
+	// Try ripgrep first if available. rg is handed the path on its command line,
+	// where it follows a final-component symlink out of the sandbox root, and it
+	// knows nothing of extra-dir protections, so only plain in-root paths qualify.
+	if rgAvailable && !grepRGDisabled && rgSafePath(sb, searchPath, info) {
 		if result, rgErr := grepWithRG(sb, input, searchPath); rgErr == nil {
 			return result, nil
 		}
@@ -315,12 +314,9 @@ func grepFileSandbox(sb *Sandbox, re *regexp.Regexp, path string) []GrepMatch {
 	return matches
 }
 
-// grepWithRG runs ripgrep (rg) and parses its output into GrepOutput.
-// Returns an error if rg fails or parsing fails.
-// Note: Uses --no-ignore to explicitly search .pi-go, .cursor, .claude directories.
-func grepWithRG(sb *Sandbox, input GrepInput, searchPath string) (GrepOutput, error) {
-	ctx := context.Background()
-
+// rgArgs builds the ripgrep command line. It is separate from grepWithRG so the
+// injection-sensitive part can be tested without a ripgrep binary.
+func rgArgs(input GrepInput, searchPath string) []string {
 	args := []string{
 		"--no-heading",    // Show file:line:content format
 		"--with-filename", // Always show filename
@@ -334,13 +330,28 @@ func grepWithRG(sb *Sandbox, input GrepInput, searchPath string) (GrepOutput, er
 		args = append(args, "-i")
 	}
 
-	// Handle glob pattern
+	// Handle glob pattern. The =form keeps a value that starts with "-" from
+	// being read as another flag.
 	if input.Glob != "" {
-		args = append(args, "--glob", input.Glob)
+		args = append(args, "--glob="+input.Glob)
 	}
 
-	// Add the pattern and path
-	args = append(args, input.Pattern, searchPath)
+	// The pattern and path are model-controlled. Bare, a leading "-" makes them
+	// flags (--pre=CMD runs CMD on every file searched), so the pattern goes
+	// through -e and the path after "--". --no-config ignores RIPGREP_CONFIG_PATH.
+	// --follow is deliberately absent: rg must not chase links inside the tree.
+	args = append(args, "--no-config", "-e", input.Pattern, "--", searchPath)
+
+	return args
+}
+
+// grepWithRG runs ripgrep (rg) and parses its output into GrepOutput.
+// Returns an error if rg fails or parsing fails.
+// Note: Uses --no-ignore to explicitly search .pi-go, .cursor, .claude directories.
+func grepWithRG(sb *Sandbox, input GrepInput, searchPath string) (GrepOutput, error) {
+	ctx := context.Background()
+
+	args := rgArgs(input, searchPath)
 
 	cmd := exec.CommandContext(ctx, "rg", args...)
 	cmd.Dir = sb.Dir()
@@ -397,3 +408,20 @@ func grepWithRG(sb *Sandbox, input GrepInput, searchPath string) (GrepOutput, er
 
 // grepRGDisabled is set to true during tests to force use of the Go implementation.
 var grepRGDisabled = false
+
+// rgSafePath reports whether searchPath may be handed to the ripgrep binary.
+// info is the Lstat result for it, so a symlink in the final component shows as
+// one. os.Root confines the Go implementation, but rg resolves its path
+// arguments itself and would follow such a link wherever it points.
+func rgSafePath(sb *Sandbox, searchPath string, info os.FileInfo) bool {
+	if info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	// "../" is resolved against the worktree dir by Sandbox.Resolve, but rg would
+	// resolve it against its own cwd.
+	if strings.HasPrefix(filepath.ToSlash(searchPath), "../") {
+		return false
+	}
+	root, _, err := sb.resolveToRoot(searchPath)
+	return err == nil && root == sb.root
+}

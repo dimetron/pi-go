@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -8,6 +11,8 @@ import (
 // govulncheck emits concatenated JSON objects, not an array, so the fixtures
 // below are written the same way.
 const (
+	// scanStarted is the message govulncheck opens every run with.
+	scanStarted     = `{"config":{"scanner_name":"govulncheck","scanner_version":"v1.11.0"}}`
 	advisoryWithFix = `{"osv":{"id":"GO-2024-0001","affected":[{"package":{"name":"example.com/mod"},"ranges":[{"events":[{"introduced":"0"},{"fixed":"1.2.3"}]}]}]}}`
 	advisoryNoFix   = `{"osv":{"id":"GO-2025-0002","affected":[{"package":{"name":"example.com/other"},"ranges":[{"events":[{"introduced":"0"}]}]}]}}`
 	findingWithFix  = `{"finding":{"osv":"GO-2024-0001"}}`
@@ -17,7 +22,7 @@ const (
 func runGate(t *testing.T, input string) (int, string) {
 	t.Helper()
 	var out strings.Builder
-	code, err := run(strings.NewReader(input), &out)
+	code, err := run(strings.NewReader(scanStarted+input), &out)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -103,5 +108,64 @@ func TestCleanRunPasses(t *testing.T) {
 	}
 	if !strings.Contains(out, "No findings") {
 		t.Errorf("unexpected output: %s", out)
+	}
+}
+
+// This is the failure the gate used to have: a scan that died before printing
+// anything left an empty stream, and the gate read "no findings" into it and
+// passed. Not having scanned is not the same as having found nothing.
+func TestEmptyStreamFails(t *testing.T) {
+	for name, input := range map[string]string{
+		"nothing at all":         "",
+		"findings but no config": advisoryNoFix + findingNoFix,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out strings.Builder
+			code, err := run(strings.NewReader(input), &out)
+			if code == 0 || err == nil {
+				t.Fatalf("code = %d, err = %v; a stream that is not a completed scan must fail", code, err)
+			}
+			if strings.Contains(out.String(), "No findings") {
+				t.Errorf("gate reported a clean result for a scan that did not run: %q", out.String())
+			}
+		})
+	}
+}
+
+// A scanner that exits non-zero fails the gate even when it printed a
+// well-formed, finding-free stream first.
+func TestScanFailsWhenScannerFails(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "govulncheck")
+	script := "#!/bin/sh\necho '" + scanStarted + "'\nexit 1\n"
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in scanner is a shell script")
+	}
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	var out, errOut strings.Builder
+	code, err := scan([]string{"./..."}, &out, &errOut)
+	if code == 0 || err == nil {
+		t.Fatalf("code = %d, err = %v; a failed scanner must fail the gate", code, err)
+	}
+}
+
+func TestScanPassesCleanRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in scanner is a shell script")
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho '" + scanStarted + "'\n"
+	if err := os.WriteFile(filepath.Join(dir, "govulncheck"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	var out, errOut strings.Builder
+	if code, err := scan([]string{"./..."}, &out, &errOut); code != 0 || err != nil {
+		t.Fatalf("code = %d, err = %v, want a pass", code, err)
 	}
 }

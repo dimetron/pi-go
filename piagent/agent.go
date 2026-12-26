@@ -293,7 +293,7 @@ func (a *Agent) buildRuntime(ctx context.Context, o options, cfg *config.Config,
 	a.push(func() error { closePalace(); return nil })
 	coreTools = append(coreTools, palaceTools...)
 
-	lspMgr, lspTools, err := setupLSP(o.lspMode)
+	lspMgr, lspTools, err := setupLSP(o.lspMode, sandbox)
 	if err != nil {
 		return nil, a.abort(err)
 	}

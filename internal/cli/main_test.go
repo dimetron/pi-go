@@ -41,6 +41,11 @@ func TestMain(m *testing.M) {
 	os.Setenv("HOME", dir)
 	os.Setenv("USERPROFILE", dir) // os.UserHomeDir on Windows
 
+	// Most tests here write a project .pi-go file into a temp dir and expect it
+	// to be applied; they are about what the file means, not whether it may be
+	// applied. The tests of the trust gate itself clear this override.
+	os.Setenv("PI_TRUST_PROJECT", "1")
+
 	// lastSessionFile is a package-level var resolved from $HOME at init time,
 	// which happens before TestMain runs — setting HOME above cannot reach it.
 	// Repoint it explicitly so print-mode tests that do not already override it

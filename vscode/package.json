@@ -14,6 +14,12 @@
     "Themes"
   ],
   "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "pi-go runs an agent that executes commands in the workspace, so it stays off until the workspace is trusted."
+    }
+  },
   "activationEvents": [
     "onStartupFinished",
     "onChatSession:pi-go",
@@ -226,7 +232,8 @@
         "pi-go.command": {
           "type": "string",
           "default": "pi",
-          "description": "Path to the pi-go executable."
+          "scope": "machine",
+          "description": "Path to the pi-go executable. A user or machine setting only: a workspace cannot choose the program this extension runs."
         },
         "pi-go.args": {
           "type": "array",
@@ -236,7 +243,8 @@
           "default": [
             "acp-server"
           ],
-          "description": "Arguments passed to pi-go."
+          "scope": "machine",
+          "description": "Arguments passed to pi-go. A user or machine setting only."
         }
       }
     }

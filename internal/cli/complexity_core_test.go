@@ -374,7 +374,7 @@ func TestAppendNonInteractiveLSPTools(t *testing.T) {
 	t.Cleanup(mgr.Shutdown)
 
 	base := make([]adktool.Tool, 2)
-	got, err := appendNonInteractiveLSPTools(base, mgr)
+	got, err := appendNonInteractiveLSPTools(base, mgr, nil)
 	if err != nil {
 		t.Fatalf("appendNonInteractiveLSPTools: %v", err)
 	}

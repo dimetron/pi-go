@@ -68,12 +68,13 @@ type approvedResp struct {
 	Status   string `json:"status"`
 }
 
-// pairCreateResp deliberately keeps a Token field even though the wire type
-// no longer has one: /api/pair answers unauthenticated callers, so the tests
-// need to be able to see a token if one ever comes back.
+// pairCreateResp deliberately keeps Code and Token fields even though the wire
+// type no longer has them: /api/pair answers unauthenticated callers, so the
+// tests need to be able to see a credential if one ever comes back.
 type pairCreateResp struct {
-	Code  string `json:"code"`
-	Token string `json:"token"`
+	Status string `json:"status"`
+	Code   string `json:"code"`
+	Token  string `json:"token"`
 }
 
 func TestParseSubmittedCode_JSON(t *testing.T) {
@@ -138,41 +139,57 @@ func TestRespondPairSubmitError_HTML(t *testing.T) {
 	}
 }
 
-// --- request origin/host helpers ---
+// --- effective host / hostOnly helpers ---
 
-func TestRequestOriginAndHost_DefaultHTTP(t *testing.T) {
-	r := httptest.NewRequest("GET", "http://pi-go.local/pair", nil)
-	origin, host := requestOriginAndHost(r)
-	if origin != "http://pi-go.local" {
-		t.Errorf("expected http://pi-go.local, got %q", origin)
+func TestHostOnly(t *testing.T) {
+	tests := map[string]string{
+		"127.0.0.1:8765": "127.0.0.1",
+		"[::1]:8765":     "::1",
+		"localhost":      "localhost",
+		"pi-go.local":    "pi-go.local",
+		"pi-go.local:80": "pi-go.local",
+		"[fe80::1]":      "fe80::1",
+		"":               "",
 	}
-	if host != "pi-go.local" {
-		t.Errorf("expected pi-go.local, got %q", host)
+	for in, want := range tests {
+		if got := hostOnly(in); got != want {
+			t.Errorf("hostOnly(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
-func TestRequestOriginAndHost_Forwarded(t *testing.T) {
+func TestEffectiveHost_DefaultsToRequestHost(t *testing.T) {
+	s := newTestServerV2(t)
+	defer s.Shutdown(t.Context())
+	r := httptest.NewRequest("GET", "http://pi-go.local/pair", nil)
+	if got := s.effectiveHost(r); got != "pi-go.local" {
+		t.Errorf("expected pi-go.local, got %q", got)
+	}
+}
+
+func TestEffectiveHost_ForwardedHostOnlyWhenListed(t *testing.T) {
+	s := NewServerV2(Config{Addr: ":0", PairingTimeout: time.Minute, AllowedHosts: []string{"pi-go"}})
+	defer s.Shutdown(t.Context())
 	r := httptest.NewRequest("GET", "http://localhost/pair", nil)
 	r.Header.Set("X-Forwarded-Host", "pi-go")
 	r.Header.Set("X-Forwarded-Proto", "https")
-	origin, host := requestOriginAndHost(r)
-	if origin != "https://pi-go" {
-		t.Errorf("expected https://pi-go, got %q", origin)
+	if got := s.effectiveHost(r); got != "pi-go" {
+		t.Errorf("listed forwarded host should be trusted, got %q", got)
 	}
-	if host != "pi-go" {
-		t.Errorf("expected pi-go, got %q", host)
+
+	r.Header.Set("X-Forwarded-Host", "evil.example")
+	if got := s.effectiveHost(r); got != "localhost" {
+		t.Errorf("unlisted forwarded host must be ignored, got %q", got)
 	}
 }
 
-func TestRequestOriginAndHost_EmptyHost(t *testing.T) {
+func TestEffectiveHost_EmptyHost(t *testing.T) {
+	s := newTestServerV2(t)
+	defer s.Shutdown(t.Context())
 	r := httptest.NewRequest("GET", "/pair", nil)
 	r.Host = ""
-	origin, host := requestOriginAndHost(r)
-	if origin != "http://pi-go" {
-		t.Errorf("expected http://pi-go, got %q", origin)
-	}
-	if host != "pi-go" {
-		t.Errorf("expected pi-go, got %q", host)
+	if got := s.effectiveHost(r); got != "" {
+		t.Errorf("expected empty host, got %q", got)
 	}
 }
 
@@ -262,17 +279,14 @@ func TestServerV2_HandleCreatePair_POST(t *testing.T) {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
 	resp := decodeBody[pairCreateResp](t, w)
-	if len(resp.Code) != 6 {
-		t.Errorf("expected 6 digit code, got %q", resp.Code)
+	if resp.Status != string(PairStatusPending) {
+		t.Errorf("expected status pending, got %q", resp.Status)
 	}
-	if resp.Code == "" {
-		t.Error("expected qr to be set")
-	}
-	// The token is what turns a pair code into a shell. It reaches the
-	// operator through the startup banner and the browser through the cookie
-	// set on submit — never through this unauthenticated endpoint.
-	if resp.Token != "" {
-		t.Errorf("pair response leaked a token: %q", resp.Token)
+	// The code and token are what turn a request into a shell. They reach the
+	// operator through the terminal and the browser through the cookie set on
+	// submit — never through this unauthenticated endpoint.
+	if resp.Code != "" || resp.Token != "" {
+		t.Errorf("pair response leaked a credential: %+v", resp)
 	}
 }
 
@@ -286,12 +300,17 @@ func TestServerV2_HandleCreatePair_GET(t *testing.T) {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
 	resp := decodeBody[pairCreateResp](t, w)
-	if len(resp.Code) != 6 {
-		t.Errorf("expected 6 digit code, got %q", resp.Code)
+	if resp.Status != string(PairStatusPending) {
+		t.Errorf("expected status pending, got %q", resp.Status)
+	}
+	if resp.Code != "" || resp.Token != "" {
+		t.Errorf("pair response leaked a credential: %+v", resp)
 	}
 }
 
-func TestServerV2_HandleCreatePair_InvalidJSON(t *testing.T) {
+// ServerV2 no longer reads the request body (the project is the operator's),
+// so a malformed body is ignored rather than rejected with 400.
+func TestServerV2_HandleCreatePair_IgnoresBody(t *testing.T) {
 	s := newTestServerV2(t)
 	defer s.Shutdown(t.Context())
 	body := strings.NewReader(`{invalid}`)
@@ -299,8 +318,8 @@ func TestServerV2_HandleCreatePair_InvalidJSON(t *testing.T) {
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	s.handleCreatePair(w, r)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", w.Code)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
 	}
 }
 
@@ -314,6 +333,9 @@ func TestServerV2_HandleCreatePair_ReusesActivePair(t *testing.T) {
 		t.Fatalf("expected 200, got %d", w1.Code)
 	}
 	resp1 := decodeBody[pairCreateResp](t, w1)
+	s.mu.Lock()
+	code1 := s.activePairCode
+	s.mu.Unlock()
 
 	// Second call should reuse the same active pair
 	r2 := httptest.NewRequest("GET", "/api/pair", nil)
@@ -324,11 +346,14 @@ func TestServerV2_HandleCreatePair_ReusesActivePair(t *testing.T) {
 	}
 	resp2 := decodeBody[pairCreateResp](t, w2)
 
-	if resp1.Code != resp2.Code {
-		t.Fatalf("expected active pair reuse, got %+v vs %+v", resp1, resp2)
+	s.mu.Lock()
+	code2 := s.activePairCode
+	s.mu.Unlock()
+	if code1 == "" || code1 != code2 {
+		t.Fatalf("expected active pair reuse, got %q vs %q", code1, code2)
 	}
-	if resp1.Token != "" || resp2.Token != "" {
-		t.Fatalf("pair response leaked a token: %+v / %+v", resp1, resp2)
+	if resp1.Code != "" || resp1.Token != "" || resp2.Code != "" || resp2.Token != "" {
+		t.Fatalf("pair response leaked a credential: %+v / %+v", resp1, resp2)
 	}
 }
 
@@ -1036,12 +1061,13 @@ func TestServerV2_FullPairingFlow(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
-	pr := decodeBody[pairCreateResp](t, w)
+	_ = decodeBody[pairCreateResp](t, w)
 
-	// The HTTP response carries no token, so the test reads it the way the
-	// operator does: from the server's own record of the active pair.
+	// The HTTP response carries neither code nor token, so the test reads them
+	// the way the operator does: from the server's own record of the pair.
 	s.mu.Lock()
 	activeToken := s.activePairToken
+	activeCode := s.activePairCode
 	s.mu.Unlock()
 
 	statusReq := httptest.NewRequest("GET", "/api/status?token="+url.QueryEscape(activeToken), nil)
@@ -1052,7 +1078,7 @@ func TestServerV2_FullPairingFlow(t *testing.T) {
 		t.Errorf("expected pending, got %q", sr.Status)
 	}
 
-	submitBody := strings.NewReader(`{"code":"` + pr.Code + `"}`)
+	submitBody := strings.NewReader(`{"code":"` + activeCode + `"}`)
 	submitReq := httptest.NewRequest("POST", "/api/pair/submit", submitBody)
 	submitReq.Header.Set("Content-Type", "application/json")
 	submitW := httptest.NewRecorder()
@@ -1372,8 +1398,11 @@ func TestServer_HandleCreatePair_Valid(t *testing.T) {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
 	resp := decodeBody[pairCreateResp](t, w)
-	if len(resp.Code) != 6 {
-		t.Errorf("expected 6 digit code, got %q", resp.Code)
+	if resp.Status != string(PairStatusPending) {
+		t.Errorf("expected status pending, got %q", resp.Status)
+	}
+	if resp.Code != "" || resp.Token != "" {
+		t.Errorf("legacy pair response leaked a credential: %+v", resp)
 	}
 }
 

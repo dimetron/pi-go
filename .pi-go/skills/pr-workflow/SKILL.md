@@ -100,7 +100,7 @@ rather than what it says, and a dependency added mid-review would otherwise go
 unscanned.
 
 ```bash
-make vulncheck        # govulncheck -format json ./... | go run ./hack/vulngate
+make vulncheck        # go run ./hack/vulngate ./...  (runs govulncheck itself)
 ```
 
 The gate fails only on findings that name a fixed version — those are the ones

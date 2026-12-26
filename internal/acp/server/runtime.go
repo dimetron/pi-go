@@ -444,7 +444,7 @@ func buildSessionResources(rt RuntimeConfig, cfg config.Config, turn PromptTurn,
 	}
 	span.SetAttributes(attribute.String("session.sandbox_root", sandbox.Dir()))
 	if home, hErr := os.UserHomeDir(); hErr == nil {
-		_ = sandbox.AddExtraDir(filepath.Join(home, ".pi-go"))
+		_ = sandbox.AddExtraDir(filepath.Join(home, ".pi-go"), tools.WithProtected(tools.PiHomeProtected()...))
 	}
 
 	bashSup := tools.NewBashSupervisor()
@@ -478,7 +478,7 @@ func buildSessionResources(rt RuntimeConfig, cfg config.Config, turn PromptTurn,
 	}
 	coreTools = append(coreTools, agentTools...)
 
-	lspTools, err := tools.LSPTools(lspMgr)
+	lspTools, err := tools.LSPTools(lspMgr, sandbox)
 	if err != nil {
 		cleanup()
 		return nil, fmt.Errorf("creating LSP tools: %w", err)

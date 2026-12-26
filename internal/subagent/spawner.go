@@ -51,6 +51,11 @@ type SpawnOpts struct {
 	// seam that lets a navigation-heavy agent run with the full LSP set while
 	// the parent session pays for none of it.
 	LSP string
+	// Tools is the agent definition's allow-list (passed as --tools). Empty
+	// means the definition did not restrict tools. It is enforced in the child
+	// process, not by the system prompt: a prompt-injected "use bash" cannot
+	// reach a tool the child never registered.
+	Tools []string
 }
 
 // Spawner creates and manages subagent pi processes.
@@ -126,6 +131,9 @@ func spawnArgs(opts SpawnOpts) []string {
 	}
 	if opts.LSP != "" {
 		args = append(args, "--lsp", opts.LSP)
+	}
+	if len(opts.Tools) > 0 {
+		args = append(args, "--tools", strings.Join(opts.Tools, ","))
 	}
 	// The prompt is positional and must stay last.
 	return append(args, opts.Prompt)

@@ -1,6 +1,9 @@
 package tools
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestRedactSecrets(t *testing.T) {
 	tests := []struct {
@@ -169,6 +172,43 @@ func TestRedactSecrets_Idempotent(t *testing.T) {
 		twice := redactSecrets(once)
 		if once != twice {
 			t.Errorf("redactSecrets not idempotent for %q: once=%q twice=%q", in, once, twice)
+		}
+	}
+}
+
+func TestRedactSecrets_ProviderKeyFormats(t *testing.T) {
+	cases := map[string]string{
+		"anthropic": "key sk-ant-api03-AbCdEf_ghIJkl-mnOPqrSTuvWXyz0123456789_abcdEFGH end",
+		"project":   "key sk-proj-AbCdEf_ghIJkl-mnOPqrSTuvWXyz0123456789 end",
+		"fine pat":  "tok github_pat_11ABCDEFG0abcdefghij_klmnopqrstuvwxyz0123456789 end",
+		"ghs":       "tok ghs_abcdefghijklmnopqrstuvwxyz0123456789 end",
+		"ghu":       "tok ghu_abcdefghijklmnopqrstuvwxyz0123456789 end",
+		"ghr":       "tok ghr_abcdefghijklmnopqrstuvwxyz0123456789 end",
+	}
+	for name, in := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := redactSecrets(in)
+			if !strings.Contains(got, "***") || !strings.HasSuffix(got, " end") {
+				t.Fatalf("not redacted: %q", got)
+			}
+			// No tail of the secret may survive.
+			for _, frag := range []string{"0123456789", "abcdefghij", "mnOPqr", "klmnop"} {
+				if strings.Contains(got, frag) {
+					t.Errorf("fragment %q leaked: %q", frag, got)
+				}
+			}
+		})
+	}
+}
+
+func TestRedactSecrets_LeavesHyphenatedWords(t *testing.T) {
+	for _, in := range []string{
+		"the sk-learn-ish-package and task-runner-thing",
+		"disk-usage-report-for-the-main-volume",
+		"ask-me-anything-about-this-long-hyphenated-phrase",
+	} {
+		if got := redactSecrets(in); got != in {
+			t.Errorf("over-redacted %q -> %q", in, got)
 		}
 	}
 }
