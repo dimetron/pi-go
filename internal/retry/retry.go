@@ -156,6 +156,22 @@ var transientPatterns = []string{
 	"internal_error",
 	"unexpected eof",
 	"unexpected end of json input",
+
+	// Further faults a later identical request survives.
+	"connection closed",
+	"closed network connection",
+	"upstream connect error",
+	"upstream sse",
+	// Anthropic reports an overloaded or failing backend mid-stream as an SSE
+	// error event, {"type":"error","error":{"type":"api_error",...}}.
+	"api_error",
+	// Cloudflare: origin SSL handshake failed.
+	"525",
+	"ssl handshake failed",
+	// Anthropic's acceleration limit: ramp traffic up more slowly.
+	"request rate increased too quickly",
+	// OpenRouter returns HTTP 200 with no choices when its upstream drops.
+	"empty response",
 }
 
 // IsTerminal reports whether err describes a failure that will recur
