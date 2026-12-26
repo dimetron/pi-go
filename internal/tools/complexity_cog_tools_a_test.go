@@ -122,6 +122,17 @@ func TestCogAFindHandlerGolden(t *testing.T) {
 			},
 		},
 		{
+			// A leading "./" is how the model often writes a relative path.
+			name:    "dot-slash prefix is ignored",
+			pattern: "./src/*.go",
+			want:    []string{"src/app.go", "src/app_test.go"},
+		},
+		{
+			name:    "dot-slash with doublestar",
+			pattern: "./**/*_test.go",
+			want:    []string{"src/app_test.go"},
+		},
+		{
 			name:    "doublestar prefix that matches no directory",
 			pattern: "nope/**/*.go",
 			want:    nil,

@@ -68,10 +68,11 @@ func findHandler(sb *Sandbox, input FindInput) (FindOutput, error) {
 	// Normalize doublestar patterns: since WalkDir already recurses,
 	// strip "**/" prefixes so gopath.Match can handle the rest.
 	// e.g. "**/*.go" → "*.go", "src/**/*.go" → "src/**/*.go" (handled below)
+	pattern := trimDotSlash(input.Pattern)
 	w := &findWalk{
 		root:        root,
-		pattern:     input.Pattern,
-		filePattern: normalizeGlobPattern(input.Pattern),
+		pattern:     pattern,
+		filePattern: normalizeGlobPattern(pattern),
 		patterns:    patterns,
 	}
 
@@ -166,6 +167,15 @@ func relativeFSPath(root, walked string) string {
 		return walked
 	}
 	return strings.TrimPrefix(strings.TrimPrefix(walked, root), "/")
+}
+
+// trimDotSlash drops leading "./" segments: walked paths are relative to the
+// root without one, so "./src/*.ts" would otherwise match nothing.
+func trimDotSlash(pattern string) string {
+	for strings.HasPrefix(pattern, "./") {
+		pattern = strings.TrimLeft(pattern[2:], "/")
+	}
+	return pattern
 }
 
 // normalizeGlobPattern strips leading "**/" from glob patterns since WalkDir
