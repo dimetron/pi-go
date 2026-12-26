@@ -347,9 +347,14 @@ func (s *Server) runTurn(ctx context.Context, message string) {
 		panic(err)
 	}
 	s.submitPrompt(message, run.FollowUp)
-	stop := context.AfterFunc(ctx, s.abort)
-	defer stop()
+	aborted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { s.abort(); close(aborted) })
 	<-s.sess.Idle()
+	// abort settles dropped prompts after Stop returns, which is after the
+	// session went idle: wait for it, or its settle can miss the output.
+	if !stop() {
+		<-aborted
+	}
 	s.sess.Stop(run.StopShutdown) // delivers what is queued, then closes the stream
 	s.close()
 }

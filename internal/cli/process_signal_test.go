@@ -25,8 +25,11 @@ import (
 
 var buildPi = syncOnce(func(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(os.TempDir(), fmt.Sprintf("pi-signal-test-%d", os.Getpid()))
-	out, err := exec.Command("go", "build", "-o", bin, "../../cmd/pi").CombinedOutput()
+	// HOME here is TestMain's temporary one, so the binary is removed with it.
+	bin := filepath.Join(os.Getenv("HOME"), "pi-signal-test")
+	build := exec.Command("go", "build", "-o", bin, "../../cmd/pi")
+	build.Env = append(os.Environ(), "HOME="+realHome, "USERPROFILE="+realUserProfile)
+	out, err := build.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}

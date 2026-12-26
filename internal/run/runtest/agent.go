@@ -122,6 +122,13 @@ type Recorder struct {
 	active  int
 	MaxLive int // most calls ever running at once
 	Hold    time.Duration
+	// Barrier, when > 0, makes each call wait until that many calls are in
+	// flight together (or BarrierWait passes, default 3s), so a test can prove
+	// overlap without a wall-clock bound: a serial run never reaches it.
+	Barrier     int
+	BarrierWait time.Duration
+	gate        chan struct{}
+	released    bool
 	// Racy is incremented without a lock when Unsafe is set, on purpose: run
 	// concurrently, two calls are a data race the race detector reports and a
 	// lost update the test can assert on.
@@ -142,7 +149,28 @@ func (r *Recorder) Tool(t testing.TB, name string) tool.Tool {
 		r.active++
 		r.MaxLive = max(r.MaxLive, r.active)
 		hold := r.Hold
+		var gate chan struct{}
+		if r.Barrier > 0 && !r.released {
+			if r.gate == nil {
+				r.gate = make(chan struct{})
+			}
+			gate = r.gate
+			if r.active >= r.Barrier {
+				close(gate)
+				r.released = true
+			}
+		}
+		wait := r.BarrierWait
 		r.mu.Unlock()
+		if gate != nil {
+			if wait == 0 {
+				wait = 3 * time.Second
+			}
+			select {
+			case <-gate:
+			case <-time.After(wait):
+			}
+		}
 
 		if r.Unsafe {
 			v := r.Racy // deliberately unsynchronised: see Racy

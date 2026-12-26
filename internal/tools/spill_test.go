@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"google.golang.org/adk/v2/agent"
+
+	"github.com/dimetron/pi-go/internal/testenv"
 )
 
 // spillCtx is the part of agent.Context a spill reads; the embedded nil
@@ -236,5 +238,118 @@ func TestCompactor_PreservesFullOutputPath(t *testing.T) {
 		if r["full_output_path"] != p {
 			t.Errorf("%s: full_output_path = %v after compaction", name, r["full_output_path"])
 		}
+	}
+}
+
+func TestSpillBaseDirFallsBackToTheHome(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("PI_SESSIONS_DIR", "  ")
+	if got, want := spillBaseDir(), filepath.Join(home, ".pi-go", "sessions"); got != want {
+		t.Errorf("spillBaseDir = %q, want %q", got, want)
+	}
+	t.Setenv("PI_SESSIONS_DIR", "/custom")
+	if got := spillBaseDir(); got != "/custom" {
+		t.Errorf("explicit dir ignored: %q", got)
+	}
+}
+
+// A spill that cannot be written is lost quietly: the tool call that produced
+// the output must not fail because of it.
+func TestSpill_UnwritableDestinationsReturnNothing(t *testing.T) {
+	ctx, _ := spillSession(t)
+	sessDir := filepath.Dir(filepath.Dir(spillPath(ctx, ""))) // …/sess1
+	// tool-output exists as a file: the directory cannot be created.
+	if err := os.RemoveAll(filepath.Join(sessDir, spillDirName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessDir, spillDirName), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := Spill(ctx, "text"); got != "" {
+		t.Errorf("Spill into an uncreatable dir = %q", got)
+	}
+	if got := spillReader(ctx, strings.NewReader("text")); got != "" {
+		t.Errorf("spillReader into an uncreatable dir = %q", got)
+	}
+	if got := spillTargetText(spillTarget{}, "", "text"); got != "" {
+		t.Errorf("a target with nowhere to go spilled to %q", got)
+	}
+	if _, err := newSpillWriter(filepath.Join(t.TempDir(), "missing", "f")); err == nil {
+		t.Error("newSpillWriter created a file in a missing directory")
+	}
+}
+
+func TestSpillReaderRedactsAndSuffixSeparatesFiles(t *testing.T) {
+	ctx, want := spillSession(t)
+	secret := "ghp_" + strings.Repeat("c", 30)
+	path := spillReader(ctx, strings.NewReader("a\n"+secret+"\nb"))
+	if path != want {
+		t.Fatalf("path = %q, want %q", path, want)
+	}
+	data, _ := os.ReadFile(path)
+	if strings.Contains(string(data), secret) || !strings.HasSuffix(string(data), "b") {
+		t.Errorf("spilled = %q", data)
+	}
+	if other := spillSuffix(ctx, ".stderr", "err"); other != want+".stderr" {
+		t.Errorf("suffix path = %q", other)
+	}
+}
+
+// A stream with no newline cannot grow the held-back line without bound, and a
+// closed writer ignores later writes without failing the command.
+func TestSpillWriter_LongLinesFlushAndCloseIsFinal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f")
+	w, err := newSpillWriter(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("y", maxSpillLine+10)
+	if n, err := w.Write([]byte(long)); err != nil || n != len(long) {
+		t.Fatalf("Write = %d, %v", n, err)
+	}
+	if len(w.pending) != 0 {
+		t.Errorf("held back %d bytes of an over-long line", len(w.pending))
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Errorf("second Close: %v", err)
+	}
+	if n, err := w.Write([]byte("late")); err != nil || n != 4 {
+		t.Errorf("write after close = %d, %v", n, err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != long {
+		t.Errorf("file holds %d bytes, want %d", len(data), len(long))
+	}
+}
+
+func TestSpillRead_NotebookIsSpilledAsRenderedAndBadPathsAreQuiet(t *testing.T) {
+	ctx, _ := spillSession(t)
+	dir := t.TempDir()
+	sb := testSandbox(t, dir)
+	nb := filepath.Join(dir, "analysis.ipynb")
+	body := `{"cells":[{"cell_type":"code","source":["print('hello notebook')"],"outputs":[]}]}`
+	if err := os.WriteFile(nb, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := spillRead(ctx, sb, nb)
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), "### Cell 1 [code]") || strings.Contains(string(data), `"cell_type"`) {
+		t.Fatalf("notebook spill = %q (%v), want the rendering, not the JSON", data, err)
+	}
+	bad := filepath.Join(dir, "broken.ipynb")
+	if err := os.WriteFile(bad, []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := spillRead(ctx, sb, bad); got != "" {
+		t.Errorf("an unparsable notebook spilled to %q", got)
+	}
+	if got := spillRead(ctx, sb, filepath.Join(dir, "missing.txt")); got != "" {
+		t.Errorf("a missing file spilled to %q", got)
+	}
+	if got := spillRead(ctx, sb, filepath.Join(t.TempDir(), "outside.txt")); got != "" {
+		t.Errorf("a path outside the sandbox spilled to %q", got)
 	}
 }

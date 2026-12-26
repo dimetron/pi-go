@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	agentrun "github.com/dimetron/pi-go/internal/run"
 	"github.com/dimetron/pi-go/internal/run/runtest"
 	"github.com/dimetron/pi-go/internal/tools"
 )
@@ -72,5 +73,70 @@ func TestBackground_IdleStartsSyntheticTurn(t *testing.T) {
 	}
 	if !strings.Contains(text.String(), "noted the scan") {
 		t.Errorf("reply = %q", text.String())
+	}
+}
+
+func TestWaitForBackground(t *testing.T) {
+	if waitForBackground(nil) != nil {
+		t.Error("a nil channel must not arm a wait")
+	}
+	ch := make(chan tools.BackgroundResult, 1)
+	ch <- bgResult()
+	msg, ok := waitForBackground(ch)().(backgroundMsg)
+	if !ok || msg.result.Handle != "bg-1" {
+		t.Fatalf("msg = %#v", msg)
+	}
+	close(ch)
+	if got := waitForBackground(ch)(); got != nil {
+		t.Errorf("a closed channel produced %#v", got)
+	}
+}
+
+// A result that arrives during a turn is queued for the model rather than
+// starting a second turn, and the transcript says so.
+func TestBackground_DuringTurnIsQueuedBehindIt(t *testing.T) {
+	rig := runtest.NewRig(t, runtest.Fault{Steps: runtest.Script(runtest.Reply("noted"))})
+	m := newTestModel(t)
+	m.cfg.Agent, m.cfg.SessionID, m.cfg.Run = rig.Agent, rig.SessionID, rig.Deps
+	t.Cleanup(m.stopRunSession)
+	m.running = true
+
+	_, cmd := m.handleBackground(backgroundMsg{result: bgResult()})
+	if cmd != nil && m.agentCh != nil {
+		t.Error("a second turn was started while one was running")
+	}
+	if got := lastNotice(m); !strings.Contains(got, "the model gets it when this turn ends") {
+		t.Errorf("notice = %q", got)
+	}
+	// The session took the result as a synthetic follow-up and runs it.
+	deadline := time.Now().Add(20 * time.Second)
+	for rig.Model.Calls() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the queued result never reached the model")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if reqs := rig.Model.Requests(); !strings.Contains(strings.Join(reqs[0], "\n"), "Background subagent finished") {
+		t.Errorf("the model's request lacks the result: %v", reqs[0])
+	}
+	select { // let the turn finish writing the session before the dir is removed
+	case <-m.runSession().Idle():
+	case <-time.After(20 * time.Second):
+		t.Fatal("the queued turn never finished")
+	}
+}
+
+func TestBackground_RefusedDeliveryIsReported(t *testing.T) {
+	rig := runtest.NewRig(t, runtest.Fault{Steps: runtest.Script(runtest.Reply("x"))})
+	m := newTestModel(t)
+	m.cfg.Agent, m.cfg.SessionID, m.cfg.Run = rig.Agent, rig.SessionID, rig.Deps
+	t.Cleanup(m.stopRunSession)
+	sess := m.runSession()
+	sess.Stop(agentrun.StopShutdown)
+	<-sess.Done()
+	m.running = true
+	m.handleBackground(backgroundMsg{result: bgResult()})
+	if got := lastNotice(m); !strings.Contains(got, "could not deliver it") {
+		t.Errorf("notice = %q", got)
 	}
 }

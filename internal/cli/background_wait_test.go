@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -81,5 +82,61 @@ func TestBackgroundTimeoutFlagRegistered(t *testing.T) {
 	f := cmd.Flags().Lookup("background-timeout")
 	if f == nil || f.DefValue != "0s" {
 		t.Fatalf("--background-timeout missing or wrong default: %+v", f)
+	}
+}
+
+func TestStartOneShotRefusals(t *testing.T) {
+	rig := runtest.NewRig(t, runtest.Fault{Steps: runtest.Script(runtest.Reply("x"))})
+	if _, err := startOneShot(context.Background(), rig.Deps, rig.Agent, "", "go"); err == nil {
+		t.Error("an empty session id was accepted")
+	}
+	// An empty prompt is refused after the session exists: the half-built
+	// session must be closed, not leaked.
+	if o, err := startOneShot(context.Background(), rig.Deps, rig.Agent, rig.SessionID, "  "); err == nil {
+		o.Close()
+		t.Error("an empty prompt was accepted")
+	}
+}
+
+func TestOneShotMoreStopsWhenTheContextIsDone(t *testing.T) {
+	rig := runtest.NewRig(t, runtest.Fault{Steps: runtest.Script(runtest.Reply("first"))})
+	reg := tools.NewBackgroundRegistry()
+	t.Cleanup(reg.Shutdown)
+	deps := *rig.Deps
+	deps.Background = reg
+	o, err := startOneShot(context.Background(), &deps, rig.Agent, rig.SessionID, "go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(o.Close)
+	untilTurnEnd(t, o)
+	if err := run.BackgroundSink(o.sess).DeliverBackground(tools.BackgroundResult{Handle: "bg-1"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if follows, _ := o.more(ctx); follows {
+		t.Error("a canceled run waited for a follow-up")
+	}
+}
+
+func TestTurnErrorByOutcome(t *testing.T) {
+	boom := errors.New("boom")
+	for _, tt := range []struct {
+		ev   run.Event
+		want error
+	}{
+		{run.Event{Outcome: run.OutcomeDone}, nil},
+		{run.Event{Outcome: run.OutcomeBudget}, nil},
+		{run.Event{Outcome: run.OutcomeTruncated}, nil},
+		{run.Event{Outcome: run.OutcomeRefused}, nil},
+		{run.Event{Outcome: run.OutcomeStopped}, nil},
+		{run.Event{Outcome: run.OutcomeError, Err: boom}, boom},
+		{run.Event{Outcome: run.OutcomeLoop, Err: boom}, boom},
+		{run.Event{Outcome: run.OutcomeEmpty}, errEmptyReply},
+	} {
+		if got := turnError(tt.ev); !errors.Is(got, tt.want) {
+			t.Errorf("turnError(%v) = %v, want %v", tt.ev.Outcome, got, tt.want)
+		}
 	}
 }

@@ -35,18 +35,14 @@ func TestMutatingBatchRunsSequentiallyInCallOrder(t *testing.T) {
 }
 
 func TestReadOnlyBatchRunsInParallel(t *testing.T) {
-	rec := &runtest.Recorder{Hold: 80 * time.Millisecond}
+	rec := &runtest.Recorder{Barrier: 3}
 	r := newRig(t, rigOpts{
 		steps: runtest.Script(runtest.Call("read", "a", "b", "c"), runtest.Reply("done")),
 		tools: []tool.Tool{rec.Tool(t, "read")},
 	})
-	start := time.Now()
 	r.run("go")
-	if rec.MaxLive < 2 {
-		t.Errorf("max live = %d, want the read-only batch to overlap", rec.MaxLive)
-	}
-	if d := time.Since(start); d > 220*time.Millisecond {
-		t.Errorf("3 reads of 80ms took %v: they ran one by one", d)
+	if rec.MaxLive != 3 {
+		t.Errorf("max live = %d, want all 3 reads in flight together", rec.MaxLive)
 	}
 	if len(rec.Ran) != 3 {
 		t.Errorf("ran %v, want every call exactly once", rec.Ran)
@@ -54,7 +50,7 @@ func TestReadOnlyBatchRunsInParallel(t *testing.T) {
 }
 
 func TestParallelBatchIsLimitedToEight(t *testing.T) {
-	rec := &runtest.Recorder{Hold: 30 * time.Millisecond}
+	rec := &runtest.Recorder{Hold: 30 * time.Millisecond, Barrier: 2}
 	ids := make([]string, 20)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("c%d", i)
@@ -102,7 +98,7 @@ func TestEffectsOverride(t *testing.T) {
 		t.Fatal("default classification wrong")
 	}
 	hub := run.NewHub(run.HubConfig{Effects: func(string) run.Effect { return run.ReadOnly }})
-	rec := &runtest.Recorder{Hold: 60 * time.Millisecond}
+	rec := &runtest.Recorder{Barrier: 2}
 	r := newRig(t, rigOpts{
 		hub:   hub,
 		steps: runtest.Script(runtest.Call("my_tool", "a", "b"), runtest.Reply("done")),
