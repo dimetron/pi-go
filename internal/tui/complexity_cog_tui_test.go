@@ -14,6 +14,7 @@ import (
 
 	"github.com/dimetron/pi-go/internal/agent"
 	"github.com/dimetron/pi-go/internal/config"
+	agentrun "github.com/dimetron/pi-go/internal/run"
 	"github.com/dimetron/pi-go/internal/subagent"
 )
 
@@ -454,7 +455,7 @@ func TestCogMatchToolResultCard_Boundaries(t *testing.T) {
 // channel, one line per message, followed by the error it returned. The exact
 // sequence is the specification: order, content and count all matter, because
 // this is what the transcript is built from.
-func cogEmitTrace(t *testing.T, ev *session.Event, dedup *agent.StreamDedup, det *stuckDetector) string {
+func cogEmitTrace(t *testing.T, ev *session.Event, dedup *agent.StreamDedup, det *agentrun.Detector) string {
 	t.Helper()
 	m := &model{}
 	ch := make(chan agentMsg, 64)
@@ -502,13 +503,11 @@ var cogStuckPhrase = strings.Repeat("the quick brown fox jumps over! ", 24)
 // shape of part, including the dedup skip that must also suppress the rest of
 // its part, and the four points at which the stuck detector can abort mid-part.
 func TestCogEmitEventParts_Sequences(t *testing.T) {
-	fpRead := toolFingerprint("read", map[string]any{"file_path": "a.go"})
-
 	tests := []struct {
 		name  string
 		ev    *session.Event
 		dedup func() *agent.StreamDedup
-		det   func() *stuckDetector
+		det   func() *agentrun.Detector
 		want  string
 	}{
 		{
@@ -645,12 +644,12 @@ func TestCogEmitEventParts_Sequences(t *testing.T) {
 		{
 			name: "stuck on thinking output aborts after emitting",
 			ev:   cogEvent("thinking", false, &genai.Part{Text: cogStuckPhrase}),
-			want: fmt.Sprintf("thinking(%s)\nerr(agent loop aborted: model repeated a 64-character phrase %d times)\n", cogStuckPhrase, maxOutputRepeats),
+			want: fmt.Sprintf("thinking(%s)\nerr(agent loop aborted: model repeated a 64-character phrase %d times)\n", cogStuckPhrase, agentrun.MaxOutputRepeats),
 		},
 		{
 			name: "stuck on model output aborts after emitting",
 			ev:   cogEvent("model", false, &genai.Part{Text: cogStuckPhrase}),
-			want: fmt.Sprintf("text(%s)\nerr(agent loop aborted: model repeated a 64-character phrase %d times)\n", cogStuckPhrase, maxOutputRepeats),
+			want: fmt.Sprintf("text(%s)\nerr(agent loop aborted: model repeated a 64-character phrase %d times)\n", cogStuckPhrase, agentrun.MaxOutputRepeats),
 		},
 		{
 			name: "stuck output abort stops before a later part",
@@ -658,15 +657,15 @@ func TestCogEmitEventParts_Sequences(t *testing.T) {
 				&genai.Part{Text: cogStuckPhrase},
 				&genai.Part{FunctionCall: &genai.FunctionCall{ID: "c2", Name: "bash"}},
 			),
-			want: fmt.Sprintf("text(%s)\nerr(agent loop aborted: model repeated a 64-character phrase %d times)\n", cogStuckPhrase, maxOutputRepeats),
+			want: fmt.Sprintf("text(%s)\nerr(agent loop aborted: model repeated a 64-character phrase %d times)\n", cogStuckPhrase, agentrun.MaxOutputRepeats),
 		},
 		{
 			name: "stuck on repeated tool call: the call is emitted first",
 			ev: cogEvent("model", false, &genai.Part{
 				FunctionCall: &genai.FunctionCall{ID: "c1", Name: "read", Args: map[string]any{"file_path": "a.go"}},
 			}),
-			det: func() *stuckDetector {
-				return &stuckDetector{lastPrint: fpRead, lastName: "read", streak: maxRepeatToolCalls - 1}
+			det: func() *agentrun.Detector {
+				return cogSeedCalls("read", map[string]any{"file_path": "a.go"}, agentrun.MaxRepeatToolCalls-1)
 			},
 			want: "call(c1,read,map[file_path:a.go])\nerr(agent loop aborted: identical tool call \"read\" repeated 10 times)\n",
 		},
@@ -676,8 +675,8 @@ func TestCogEmitEventParts_Sequences(t *testing.T) {
 				FunctionCall:     &genai.FunctionCall{ID: "c1", Name: "read", Args: map[string]any{"file_path": "a.go"}},
 				FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "read", Response: map[string]any{"content": "hi"}},
 			}),
-			det: func() *stuckDetector {
-				return &stuckDetector{lastPrint: fpRead, lastName: "read", streak: maxRepeatToolCalls - 1}
+			det: func() *agentrun.Detector {
+				return cogSeedCalls("read", map[string]any{"file_path": "a.go"}, agentrun.MaxRepeatToolCalls-1)
 			},
 			want: "call(c1,read,map[file_path:a.go])\nerr(agent loop aborted: identical tool call \"read\" repeated 10 times)\n",
 		},
@@ -686,8 +685,8 @@ func TestCogEmitEventParts_Sequences(t *testing.T) {
 			ev: cogEvent("model", false, &genai.Part{
 				FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "read", Response: map[string]any{"error": "boom"}},
 			}),
-			det: func() *stuckDetector {
-				return &stuckDetector{lastErrTool: "read", errStreak: maxToolErrorStreak - 1}
+			det: func() *agentrun.Detector {
+				return cogSeedErrors("read", agentrun.MaxToolErrorStreak-1)
 			},
 			want: "result(c1,read,{\"error\":\"boom\"})\nerr(agent loop aborted: tool \"read\" failed 10 times in a row)\n",
 		},
@@ -696,8 +695,8 @@ func TestCogEmitEventParts_Sequences(t *testing.T) {
 			ev: cogEvent("model", false, &genai.Part{
 				FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "read", Response: map[string]any{"content": "hi"}},
 			}),
-			det: func() *stuckDetector {
-				return &stuckDetector{lastErrTool: "read", errStreak: maxToolErrorStreak - 1}
+			det: func() *agentrun.Detector {
+				return cogSeedErrors("read", agentrun.MaxToolErrorStreak-1)
 			},
 			want: "result(c1,read,{\"content\":\"hi\"})\nerr(nil)\n",
 		},
@@ -709,7 +708,7 @@ func TestCogEmitEventParts_Sequences(t *testing.T) {
 			if tt.dedup != nil {
 				dedup = tt.dedup()
 			}
-			det := &stuckDetector{}
+			det := &agentrun.Detector{}
 			if tt.det != nil {
 				det = tt.det()
 			}
@@ -726,16 +725,11 @@ func TestCogEmitEventParts_Sequences(t *testing.T) {
 // abort. It needs two events, so it lives outside the table.
 func TestCogEmitEventParts_ObserveResultResetsCallStreak(t *testing.T) {
 	args := map[string]any{"handle": "bg_1"}
-	fp := toolFingerprint("bash_wait", args)
-	// lastResult must be non-empty for observeResult to treat a differing
-	// response as progress: the first result of a streak only records a
-	// fingerprint, it does not reset.
-	det := &stuckDetector{
-		lastPrint:  fp,
-		lastName:   "bash_wait",
-		lastResult: "0000000000000000",
-		streak:     maxRepeatToolCalls - 2,
-	}
+	// A poll streak one short of the abort whose last response is known, so a
+	// differing response counts as progress: the first result of a streak only
+	// records a fingerprint, it does not reset.
+	det := cogSeedCalls("bash_wait", args, agentrun.MaxRepeatToolCalls-2)
+	det.ObserveResult("seed", "bash_wait", map[string]any{"stdout": "old output"})
 	dedup := &agent.StreamDedup{}
 
 	// A fresh result arrives: progress, so the streak drops back to 1.
@@ -754,9 +748,6 @@ func TestCogEmitEventParts_ObserveResultResetsCallStreak(t *testing.T) {
 	if want := "call(c1,bash_wait,map[handle:bg_1])\nerr(nil)\n"; got != want {
 		t.Fatalf("call event trace:\n got: %q\nwant: %q", got, want)
 	}
-	if det.streak != 1 {
-		t.Errorf("streak = %d, want 1 after observeResult reset", det.streak)
-	}
 }
 
 // TestCogEmitEventParts_StuckErrorIsStuckError pins the error type, not just
@@ -766,22 +757,22 @@ func TestCogEmitEventParts_ObserveResultResetsCallStreak(t *testing.T) {
 func TestCogEmitEventParts_StuckErrorIsStuckError(t *testing.T) {
 	m := &model{}
 	ch := make(chan agentMsg, 8)
-	det := &stuckDetector{lastErrTool: "read", errStreak: maxToolErrorStreak - 1}
+	det := cogSeedErrors("read", agentrun.MaxToolErrorStreak-1)
 	err := m.emitEventParts(ch, cogEvent("model", false, &genai.Part{
 		FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "read", Response: map[string]any{"error": "boom"}},
 	}), &agent.StreamDedup{}, det, nil)
 
-	var stuck *stuckError
+	var stuck *agentrun.StuckError
 	if !cogAsStuckError(err, &stuck) {
-		t.Fatalf("error %T (%v) is not a *stuckError", err, err)
+		t.Fatalf("error %T (%v) is not a *agentrun.StuckError", err, err)
 	}
 	if got := stuck.Detail(); got != `tool "read" failed 10 times in a row` {
 		t.Errorf("Detail() = %q", got)
 	}
 }
 
-func cogAsStuckError(err error, out **stuckError) bool {
-	se, ok := err.(*stuckError) //nolint:errorlint // exact type is the point
+func cogAsStuckError(err error, out **agentrun.StuckError) bool {
+	se, ok := err.(*agentrun.StuckError) //nolint:errorlint // exact type is the point
 	if ok {
 		*out = se
 	}
@@ -1195,4 +1186,25 @@ func cogContentText(c *genai.Content) string {
 		b.WriteString(p.Text)
 	}
 	return b.String()
+}
+
+// cogSeedCalls returns a detector that has seen n identical calls, reached by
+// observing them rather than by writing its fields.
+func cogSeedCalls(name string, args map[string]any, n int) *agentrun.Detector {
+	d := &agentrun.Detector{}
+	for range n {
+		d.BeginEvent()
+		d.Observe("", name, args)
+	}
+	return d
+}
+
+// cogSeedErrors returns a detector that has seen n failures of one tool.
+func cogSeedErrors(name string, n int) *agentrun.Detector {
+	d := &agentrun.Detector{}
+	for range n {
+		d.BeginEvent()
+		d.ObserveError("", name, true)
+	}
+	return d
 }

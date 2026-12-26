@@ -1,4 +1,4 @@
-package tui
+package run
 
 import (
 	"fmt"
@@ -49,16 +49,16 @@ func TestToolFingerprint_EmptyArgs(t *testing.T) {
 }
 
 func TestStuckDetector_Observe_NotStuck(t *testing.T) {
-	s := &stuckDetector{}
-	stuck, detail := s.observe("c", "read", map[string]any{"path": "/foo"})
+	s := &Detector{}
+	stuck, detail := s.Observe("c", "read", map[string]any{"path": "/foo"})
 	if stuck {
 		t.Errorf("expected not stuck, got stuck: %s", detail)
 	}
 }
 
 func TestStuckDetector_Observe_SingleCall(t *testing.T) {
-	s := &stuckDetector{}
-	s.observe("c", "read", map[string]any{"path": "/foo"})
+	s := &Detector{}
+	s.Observe("c", "read", map[string]any{"path": "/foo"})
 	if len(s.recent) != 1 {
 		t.Errorf("recent len = %d, want 1", len(s.recent))
 	}
@@ -68,29 +68,29 @@ func TestStuckDetector_Observe_SingleCall(t *testing.T) {
 }
 
 func TestStuckDetector_Observe_IncrementStreak(t *testing.T) {
-	s := &stuckDetector{}
-	s.observe("c", "read", map[string]any{"path": "/foo"})
-	s.observe("c", "read", map[string]any{"path": "/foo"})
+	s := &Detector{}
+	s.Observe("c", "read", map[string]any{"path": "/foo"})
+	s.Observe("c", "read", map[string]any{"path": "/foo"})
 	if s.streak != 2 {
 		t.Errorf("streak = %d, want 2", s.streak)
 	}
 }
 
 func TestStuckDetector_Observe_ResetStreak(t *testing.T) {
-	s := &stuckDetector{}
-	s.observe("c", "read", map[string]any{"path": "/foo"})
-	s.observe("c", "read", map[string]any{"path": "/foo"})
-	s.observe("c", "write", map[string]any{"path": "/bar"})
+	s := &Detector{}
+	s.Observe("c", "read", map[string]any{"path": "/foo"})
+	s.Observe("c", "read", map[string]any{"path": "/foo"})
+	s.Observe("c", "write", map[string]any{"path": "/bar"})
 	if s.streak != 1 {
 		t.Errorf("streak = %d, want 1 after different call", s.streak)
 	}
 }
 
 func TestStuckDetector_Observe_WindowOverflow(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	// Add more than recentWindowSize entries
 	for i := 0; i < 20; i++ {
-		s.observe("c", "read", map[string]any{"path": "/foo"})
+		s.Observe("c", "read", map[string]any{"path": "/foo"})
 	}
 	if len(s.recent) > recentWindowSize {
 		t.Errorf("recent len = %d, should not exceed %d", len(s.recent), recentWindowSize)
@@ -98,12 +98,12 @@ func TestStuckDetector_Observe_WindowOverflow(t *testing.T) {
 }
 
 func TestStuckDetector_Observe_StreakThreshold(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	// Trigger stuck detection
-	for i := 0; i < maxRepeatToolCalls; i++ {
-		stuck, _ := s.observe("c", "read", map[string]any{"path": "/foo"})
-		if i == maxRepeatToolCalls-1 && !stuck {
-			t.Errorf("expected stuck after %d repeats", maxRepeatToolCalls)
+	for i := 0; i < MaxRepeatToolCalls; i++ {
+		stuck, _ := s.Observe("c", "read", map[string]any{"path": "/foo"})
+		if i == MaxRepeatToolCalls-1 && !stuck {
+			t.Errorf("expected stuck after %d repeats", MaxRepeatToolCalls)
 		}
 	}
 }
@@ -112,16 +112,16 @@ func TestStuckDetector_Observe_StreakThreshold(t *testing.T) {
 // 260808-1813: bash_wait polled a running background command with identical
 // args, but every response carried fresh progress (elapsed, streamed output).
 // Changing results must reset the identical-call streak so productive polling
-// outlives maxRepeatToolCalls.
+// outlives MaxRepeatToolCalls.
 func TestStuckDetector_ObserveResult_PollingNotStuck(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	args := map[string]any{"handle": "bg_16", "wait_sec": 1}
-	for i := 0; i < maxRepeatToolCalls*3; i++ {
-		stuck, detail := s.observe("c", "bash_wait", args)
+	for i := 0; i < MaxRepeatToolCalls*3; i++ {
+		stuck, detail := s.Observe("c", "bash_wait", args)
 		if stuck {
 			t.Fatalf("poll %d flagged stuck: %s", i, detail)
 		}
-		s.observeResult("c", "bash_wait", map[string]any{
+		s.ObserveResult("c", "bash_wait", map[string]any{
 			"handle":  "bg_16",
 			"elapsed": i,
 			"stdout":  fmt.Sprintf("line %d\n", i), // command progress: every response differs
@@ -132,22 +132,22 @@ func TestStuckDetector_ObserveResult_PollingNotStuck(t *testing.T) {
 
 // TestStuckDetector_ObserveResult_ChangingTimingDoesNotReset pins that
 // elapsed/idle are not progress: a poll whose only changing fields are the
-// clock still accumulates a streak. The budget is maxRunningPollRepeats rather
-// than maxRepeatToolCalls because the command is still running — see
+// clock still accumulates a streak. The budget is MaxRunningPollRepeats rather
+// than MaxRepeatToolCalls because the command is still running — see
 // TestStuckDetector_ObserveResult_FinishedPollTripsAtNormalThreshold for the
 // other half.
 func TestStuckDetector_ObserveResult_ChangingTimingDoesNotReset(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	args := map[string]any{"handle": "bg_16"}
-	for i := 0; i < maxRunningPollRepeats; i++ {
-		stuck, _ := s.observe("c", "bash_wait", args)
-		if i < maxRepeatToolCalls && stuck {
+	for i := 0; i < MaxRunningPollRepeats; i++ {
+		stuck, _ := s.Observe("c", "bash_wait", args)
+		if i < MaxRepeatToolCalls && stuck {
 			t.Fatalf("poll %d of a running command tripped at the static-tool threshold", i)
 		}
-		if i == maxRunningPollRepeats-1 && !stuck {
-			t.Fatalf("timing-only polls should trip after %d repeats", maxRunningPollRepeats)
+		if i == MaxRunningPollRepeats-1 && !stuck {
+			t.Fatalf("timing-only polls should trip after %d repeats", MaxRunningPollRepeats)
 		}
-		s.observeResult("c", "bash_wait", map[string]any{
+		s.ObserveResult("c", "bash_wait", map[string]any{
 			"handle":  "bg_16",
 			"elapsed": i,
 			"idle":    i + 1,
@@ -162,14 +162,14 @@ func TestStuckDetector_ObserveResult_ChangingTimingDoesNotReset(t *testing.T) {
 // boundary of the running-command budget: once the command has exited there is
 // nothing left to wait for, so re-polling it is an ordinary repeated call.
 func TestStuckDetector_ObserveResult_FinishedPollTripsAtNormalThreshold(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	args := map[string]any{"handle": "bg_16"}
-	for i := 0; i < maxRepeatToolCalls; i++ {
-		stuck, _ := s.observe("c", "bash_wait", args)
-		if i == maxRepeatToolCalls-1 && !stuck {
-			t.Fatalf("polling a finished command should trip after %d repeats", maxRepeatToolCalls)
+	for i := 0; i < MaxRepeatToolCalls; i++ {
+		stuck, _ := s.Observe("c", "bash_wait", args)
+		if i == MaxRepeatToolCalls-1 && !stuck {
+			t.Fatalf("polling a finished command should trip after %d repeats", MaxRepeatToolCalls)
 		}
-		s.observeResult("c", "bash_wait", map[string]any{
+		s.ObserveResult("c", "bash_wait", map[string]any{
 			"handle":  "bg_16",
 			"elapsed": i,
 			"running": false,
@@ -179,35 +179,35 @@ func TestStuckDetector_ObserveResult_FinishedPollTripsAtNormalThreshold(t *testi
 }
 
 func TestStuckDetector_ObserveResult_IdenticalResultsStillStuck(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	args := map[string]any{"handle": "bg_16"}
 	resp := map[string]any{"running": false, "stdout": "done"}
 	tripped := false
-	for i := 0; i < maxRepeatToolCalls; i++ {
-		stuck, _ := s.observe("c", "bash_wait", args)
+	for i := 0; i < MaxRepeatToolCalls; i++ {
+		stuck, _ := s.Observe("c", "bash_wait", args)
 		tripped = tripped || stuck
-		s.observeResult("c", "bash_wait", resp)
+		s.ObserveResult("c", "bash_wait", resp)
 	}
 	if !tripped {
-		t.Errorf("identical calls with identical results should still trip after %d repeats", maxRepeatToolCalls)
+		t.Errorf("identical calls with identical results should still trip after %d repeats", MaxRepeatToolCalls)
 	}
 }
 
 func TestStuckDetector_ObserveResult_OtherToolDoesNotReset(t *testing.T) {
-	s := &stuckDetector{}
-	s.observe("c", "read", map[string]any{"path": "/foo"})
-	s.observe("c", "read", map[string]any{"path": "/foo"})
-	s.observeResult("", "write", map[string]any{"changed": 1})
-	s.observeResult("", "write", map[string]any{"changed": 2})
+	s := &Detector{}
+	s.Observe("c", "read", map[string]any{"path": "/foo"})
+	s.Observe("c", "read", map[string]any{"path": "/foo"})
+	s.ObserveResult("", "write", map[string]any{"changed": 1})
+	s.ObserveResult("", "write", map[string]any{"changed": 2})
 	if s.streak != 2 {
 		t.Errorf("streak = %d, want 2: another tool's results must not reset it", s.streak)
 	}
 }
 
 func TestStuckDetector_ObserveResult_FirstResultOnlySetsBaseline(t *testing.T) {
-	s := &stuckDetector{}
-	s.observe("c", "read", map[string]any{"path": "/foo"})
-	s.observeResult("c", "read", map[string]any{"content": "x"})
+	s := &Detector{}
+	s.Observe("c", "read", map[string]any{"path": "/foo"})
+	s.ObserveResult("c", "read", map[string]any{"content": "x"})
 	if s.streak != 1 {
 		t.Errorf("streak = %d, want 1: the first result has nothing to compare against", s.streak)
 	}
@@ -215,21 +215,21 @@ func TestStuckDetector_ObserveResult_FirstResultOnlySetsBaseline(t *testing.T) {
 
 // TestStuckDetector_ObserveError_SameCallDifferentMessagesStillStuck pins the
 // args-aware streak: the same call (same tool + same args) failing across
-// several messages still trips at maxToolErrorStreak. Regression guard for the
+// several messages still trips at MaxToolErrorStreak. Regression guard for the
 // pre-hash behavior where distinct args also counted.
 func TestStuckDetector_ObserveError_SameCallDifferentMessagesStillStuck(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	args := map[string]any{"request": map[string]any{"author": "stealth", "slug": "ox-alpha"}}
 	tripped := false
-	for i := 0; i < maxToolErrorStreak; i++ {
-		s.beginEvent() // one call per message: repeated attempts
+	for i := 0; i < MaxToolErrorStreak; i++ {
+		s.BeginEvent() // one call per message: repeated attempts
 		id := fmt.Sprintf("call_%d", i)
-		s.observe(id, "get-model", args)
-		stuck, _ := s.observeError(id, "get-model", true)
+		s.Observe(id, "get-model", args)
+		stuck, _ := s.ObserveError(id, "get-model", true)
 		tripped = tripped || stuck
 	}
 	if !tripped {
-		t.Errorf("the same call failing %d times must trip the args-aware streak", maxToolErrorStreak)
+		t.Errorf("the same call failing %d times must trip the args-aware streak", MaxToolErrorStreak)
 	}
 }
 
@@ -239,8 +239,8 @@ func TestStuckDetector_ObserveError_SameCallDifferentMessagesStillStuck(t *testi
 // "Model not found". That is a single sweep over a list — progress — not a
 // loop, so neither error streak may trip.
 func TestStuckDetector_ObserveError_BatchOfDistinctCallsNotStuck(t *testing.T) {
-	s := &stuckDetector{}
-	s.beginEvent() // all ten calls share one message
+	s := &Detector{}
+	s.BeginEvent() // all ten calls share one message
 	slugs := []string{
 		"stealth/ox-alpha", "deepseek/deepseek-v4-flash-20260731", "xiaomi/mimo-v2.5-20260422",
 		"tencent/hy3-20260706", "deepseek/deepseek-v4-flash-20260423", "google/gemini-3.7-flash-20260813",
@@ -250,19 +250,19 @@ func TestStuckDetector_ObserveError_BatchOfDistinctCallsNotStuck(t *testing.T) {
 	for i, slug := range slugs {
 		parts := strings.SplitN(slug, "/", 2)
 		id := fmt.Sprintf("call_%d", i)
-		s.observe(id, "get-model", map[string]any{"request": map[string]any{"author": parts[0], "slug": parts[1]}})
+		s.Observe(id, "get-model", map[string]any{"request": map[string]any{"author": parts[0], "slug": parts[1]}})
 	}
 	for i := range slugs {
 		id := fmt.Sprintf("call_%d", i)
-		if stuck, detail := s.observeError(id, "get-model", true); stuck {
+		if stuck, detail := s.ObserveError(id, "get-model", true); stuck {
 			t.Fatalf("a batch of distinct failing calls tripped the detector: %s", detail)
 		}
 	}
-	if s.errFPStreak >= maxToolErrorStreak {
-		t.Errorf("args-aware streak = %d, want < %d: distinct args must not compound", s.errFPStreak, maxToolErrorStreak)
+	if s.errFPStreak >= MaxToolErrorStreak {
+		t.Errorf("args-aware streak = %d, want < %d: distinct args must not compound", s.errFPStreak, MaxToolErrorStreak)
 	}
-	if s.errStreak >= maxToolErrorStreak {
-		t.Errorf("name-only streak = %d, want < %d: one batch is one attempt", s.errStreak, maxToolErrorStreak)
+	if s.errStreak >= MaxToolErrorStreak {
+		t.Errorf("name-only streak = %d, want < %d: one batch is one attempt", s.errStreak, MaxToolErrorStreak)
 	}
 }
 
@@ -271,13 +271,13 @@ func TestStuckDetector_ObserveError_BatchOfDistinctCallsNotStuck(t *testing.T) {
 // fallback must still attribute the whole batch to one message, so ten
 // distinct ID-less calls in one message do not trip the name-only streak.
 func TestStuckDetector_ObserveError_BatchOfDistinctCalls_EmptyIDsNotStuck(t *testing.T) {
-	s := &stuckDetector{}
-	s.beginEvent()
-	for i := 0; i < maxToolErrorStreak; i++ {
-		s.observe("", "get-model", map[string]any{"request": map[string]any{"author": "a", "slug": fmt.Sprintf("model-%d", i)}})
+	s := &Detector{}
+	s.BeginEvent()
+	for i := 0; i < MaxToolErrorStreak; i++ {
+		s.Observe("", "get-model", map[string]any{"request": map[string]any{"author": "a", "slug": fmt.Sprintf("model-%d", i)}})
 	}
-	for i := 0; i < maxToolErrorStreak; i++ {
-		if stuck, detail := s.observeError("", "get-model", true); stuck {
+	for i := 0; i < MaxToolErrorStreak; i++ {
+		if stuck, detail := s.ObserveError("", "get-model", true); stuck {
 			t.Fatalf("an ID-less batch of distinct failing calls tripped the detector: %s", detail)
 		}
 	}
@@ -285,20 +285,20 @@ func TestStuckDetector_ObserveError_BatchOfDistinctCalls_EmptyIDsNotStuck(t *tes
 
 // TestStuckDetector_ObserveError_FlailingAcrossMessagesStillStuck pins the
 // name-only cross-batch streak: the same tool failing once per message with
-// different args across maxToolErrorStreak messages is the flailing pattern and
+// different args across MaxToolErrorStreak messages is the flailing pattern and
 // must still trip.
 func TestStuckDetector_ObserveError_FlailingAcrossMessagesStillStuck(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	tripped := false
-	for i := 0; i < maxToolErrorStreak; i++ {
-		s.beginEvent() // one call per message
+	for i := 0; i < MaxToolErrorStreak; i++ {
+		s.BeginEvent() // one call per message
 		id := fmt.Sprintf("call_%d", i)
-		s.observe(id, "read", map[string]any{"file_path": fmt.Sprintf("/nonexistent/path/%d", i)})
-		stuck, _ := s.observeError(id, "read", true)
+		s.Observe(id, "read", map[string]any{"file_path": fmt.Sprintf("/nonexistent/path/%d", i)})
+		stuck, _ := s.ObserveError(id, "read", true)
 		tripped = tripped || stuck
 	}
 	if !tripped {
-		t.Errorf("flailing (same tool, distinct args, across %d messages) must trip the name-only streak", maxToolErrorStreak)
+		t.Errorf("flailing (same tool, distinct args, across %d messages) must trip the name-only streak", MaxToolErrorStreak)
 	}
 }
 
@@ -306,21 +306,21 @@ func TestStuckDetector_ObserveError_FlailingAcrossMessagesStillStuck(t *testing.
 // consumes its call record: the correlation map stays bounded by outstanding
 // (unanswered) calls, so a long turn does not grow it without bound.
 func TestStuckDetector_ObserveError_CallInfoConsumed(t *testing.T) {
-	s := &stuckDetector{}
-	s.beginEvent()
-	s.observe("c1", "read", map[string]any{"path": "/foo"})
-	s.observe("c2", "write", map[string]any{"path": "/bar"})
+	s := &Detector{}
+	s.BeginEvent()
+	s.Observe("c1", "read", map[string]any{"path": "/foo"})
+	s.Observe("c2", "write", map[string]any{"path": "/bar"})
 	if len(s.callInfo) != 2 {
 		t.Fatalf("callInfo len = %d, want 2 after two observed calls", len(s.callInfo))
 	}
-	s.observeError("c1", "read", false) // answer c1; the record must be consumed
+	s.ObserveError("c1", "read", false) // answer c1; the record must be consumed
 	if len(s.callInfo) != 1 {
 		t.Errorf("callInfo len = %d, want 1: answered calls must be consumed", len(s.callInfo))
 	}
 	if _, ok := s.callInfo["c1"]; ok {
 		t.Error("c1 still present after its response; the record was not consumed")
 	}
-	s.observeError("c2", "write", false)
+	s.ObserveError("c2", "write", false)
 	if len(s.callInfo) != 0 {
 		t.Errorf("callInfo len = %d, want 0 after all calls answered", len(s.callInfo))
 	}
@@ -331,16 +331,16 @@ func TestStuckDetector_ObserveError_CallInfoConsumed(t *testing.T) {
 // the name-only streak: the name fallback supplies the batch, and distinct
 // messages compound.
 func TestStuckDetector_ObserveError_SameCall_EmptyIDsStillStuck(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	tripped := false
-	for i := 0; i < maxToolErrorStreak; i++ {
-		s.beginEvent()
-		s.observe("", "get-model", map[string]any{"request": map[string]any{"author": "a", "slug": "b"}})
-		stuck, _ := s.observeError("", "get-model", true)
+	for i := 0; i < MaxToolErrorStreak; i++ {
+		s.BeginEvent()
+		s.Observe("", "get-model", map[string]any{"request": map[string]any{"author": "a", "slug": "b"}})
+		stuck, _ := s.ObserveError("", "get-model", true)
 		tripped = tripped || stuck
 	}
 	if !tripped {
-		t.Errorf("the same ID-less call failing %d times across messages must trip the name-only streak", maxToolErrorStreak)
+		t.Errorf("the same ID-less call failing %d times across messages must trip the name-only streak", MaxToolErrorStreak)
 	}
 }
 
@@ -348,17 +348,17 @@ func TestStuckDetector_ObserveError_SameCall_EmptyIDsStillStuck(t *testing.T) {
 // clears both error streaks, so the model recovering from a bad stretch is not
 // penalized later.
 func TestStuckDetector_ObserveError_SuccessResetsBothStreaks(t *testing.T) {
-	s := &stuckDetector{}
-	for i := 0; i < maxToolErrorStreak-1; i++ {
-		s.beginEvent()
+	s := &Detector{}
+	for i := 0; i < MaxToolErrorStreak-1; i++ {
+		s.BeginEvent()
 		id := fmt.Sprintf("call_%d", i)
-		s.observe(id, "get-model", map[string]any{"request": map[string]any{"author": "a", "slug": "b"}})
-		s.observeError(id, "get-model", true)
+		s.Observe(id, "get-model", map[string]any{"request": map[string]any{"author": "a", "slug": "b"}})
+		s.ObserveError(id, "get-model", true)
 	}
 	// A success resets everything.
-	s.beginEvent()
-	s.observe("ok", "get-model", map[string]any{"request": map[string]any{"author": "a", "slug": "b"}})
-	if stuck, _ := s.observeError("ok", "get-model", false); stuck {
+	s.BeginEvent()
+	s.Observe("ok", "get-model", map[string]any{"request": map[string]any{"author": "a", "slug": "b"}})
+	if stuck, _ := s.ObserveError("ok", "get-model", false); stuck {
 		t.Fatal("a successful call must not trip the detector")
 	}
 	if s.errFPStreak != 0 || s.errStreak != 0 {
@@ -367,7 +367,7 @@ func TestStuckDetector_ObserveError_SuccessResetsBothStreaks(t *testing.T) {
 }
 
 func TestDetectCycle_ShortWindow(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	// Window < 6 should return ""
 	if cycle := s.detectCycle(); cycle != "" {
 		t.Errorf("detectCycle on empty = %q, want empty", cycle)
@@ -380,7 +380,7 @@ func TestDetectCycle_ShortWindow(t *testing.T) {
 }
 
 func TestDetectCycle_NoRepeat(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	s.recent = staleWindow("a", "b", "c", "d", "e", "f")
 	if cycle := s.detectCycle(); cycle != "" {
 		t.Errorf("detectCycle on non-repeating = %q, want empty", cycle)
@@ -388,7 +388,7 @@ func TestDetectCycle_NoRepeat(t *testing.T) {
 }
 
 func TestDetectCycle_TwoRepeat(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	// ABABAB pattern - 3 repetitions of length-2 cycle
 	s.recent = staleWindow("a", "b", "a", "b", "a", "b")
 	cycle := s.detectCycle()
@@ -398,7 +398,7 @@ func TestDetectCycle_TwoRepeat(t *testing.T) {
 }
 
 func TestDetectCycle_ThreeRepeat(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	// ABCABCABC pattern - 3 repetitions of length-3 cycle (need 9 elements)
 	s.recent = staleWindow("a", "b", "c", "a", "b", "c", "a", "b", "c")
 	cycle := s.detectCycle()
@@ -408,7 +408,7 @@ func TestDetectCycle_ThreeRepeat(t *testing.T) {
 }
 
 func TestDetectCycle_NoPatternAtBoundary(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	// AAB pattern - not a valid cycle
 	s.recent = staleWindow("a", "a", "b", "a", "a", "b")
 	cycle := s.detectCycle()
@@ -451,7 +451,7 @@ func staleWindow(calls ...string) []recentCall {
 // returned something new. A repeating order of calls is not a loop when the
 // calls keep producing fresh output.
 func TestDetectCycle_ChangingResultsIsNotACycle(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	calls := []string{"a", "b", "c", "a", "b", "c", "a", "b", "c"}
 	s.recent = make([]recentCall, len(calls))
 	for i, c := range calls {
@@ -467,7 +467,7 @@ func TestDetectCycle_ChangingResultsIsNotACycle(t *testing.T) {
 // before any of them answers, so without this the window would be mostly
 // unresolved entries.
 func TestDetectCycle_SkipsPendingResults(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	s.recent = staleWindow("a", "b", "a", "b", "a", "b")
 	s.recent[3].result = "" // in flight
 	if cycle := s.detectCycle(); cycle != "" {
@@ -493,14 +493,14 @@ func TestStuckDetector_ParallelPollFanOutIsNotALoop(t *testing.T) {
 			for i := range handles {
 				handles[i] = fmt.Sprintf("bg_%d", i)
 			}
-			s := &stuckDetector{}
+			s := &Detector{}
 			poll := 0
 			for round := 0; round < 8; round++ {
-				s.beginEvent()
+				s.BeginEvent()
 				ids := make([]string, fanOut)
 				for i, h := range handles {
 					ids[i] = fmt.Sprintf("call-%d-%d", round, i)
-					stuck, detail := s.observe(ids[i], "bash_output", map[string]any{
+					stuck, detail := s.Observe(ids[i], "bash_output", map[string]any{
 						"handle": h, "wait_ms": 1000,
 					})
 					if stuck {
@@ -511,7 +511,7 @@ func TestStuckDetector_ParallelPollFanOutIsNotALoop(t *testing.T) {
 				// the batch has been observed.
 				for i, h := range handles {
 					poll++
-					stuck, detail := s.observeResult(ids[i], "bash_output", map[string]any{
+					stuck, detail := s.ObserveResult(ids[i], "bash_output", map[string]any{
 						"handle":  h,
 						"running": true,
 						"elapsed": fmt.Sprintf("%ds", poll),
@@ -531,19 +531,19 @@ func TestStuckDetector_ParallelPollFanOutIsNotALoop(t *testing.T) {
 // must still be caught, through the same observe/observeResult path a real run
 // takes.
 func TestStuckDetector_AlternatingCallsWithStaleResultsStillStuck(t *testing.T) {
-	s := &stuckDetector{}
+	s := &Detector{}
 	responses := map[string]map[string]any{
 		"/a": {"error": "no such file"},
 		"/b": {"error": "no such file"},
 	}
 	for round := 0; round < 4; round++ {
-		s.beginEvent()
+		s.BeginEvent()
 		for _, path := range []string{"/a", "/b"} {
 			id := fmt.Sprintf("call-%d-%s", round, path)
-			if stuck, _ := s.observe(id, "read", map[string]any{"path": path}); stuck {
+			if stuck, _ := s.Observe(id, "read", map[string]any{"path": path}); stuck {
 				return // caught on the call side
 			}
-			if stuck, detail := s.observeResult(id, "read", responses[path]); stuck {
+			if stuck, detail := s.ObserveResult(id, "read", responses[path]); stuck {
 				if !strings.Contains(detail, "cycle") {
 					t.Fatalf("detail = %q, want a cycle", detail)
 				}
@@ -574,14 +574,14 @@ func TestStuckDetector_ReplaysSession260829(t *testing.T) {
 		[]string{"bg_12", "bg_10"},
 	)
 
-	s := &stuckDetector{}
+	s := &Detector{}
 	frame := 0
 	for n, batch := range messages {
-		s.beginEvent()
+		s.BeginEvent()
 		ids := make([]string, len(batch))
 		for i, h := range batch {
 			ids[i] = fmt.Sprintf("call-%d-%d", n, i)
-			if stuck, detail := s.observe(ids[i], "bash_output", map[string]any{
+			if stuck, detail := s.Observe(ids[i], "bash_output", map[string]any{
 				"handle": h, "wait_ms": 1000,
 			}); stuck {
 				t.Fatalf("message %d, %s: %s", n+3, h, detail)
@@ -589,7 +589,7 @@ func TestStuckDetector_ReplaysSession260829(t *testing.T) {
 		}
 		for i, h := range batch {
 			frame++
-			if stuck, detail := s.observeResult(ids[i], "bash_output", map[string]any{
+			if stuck, detail := s.ObserveResult(ids[i], "bash_output", map[string]any{
 				"handle":  h,
 				"running": true,
 				"elapsed": fmt.Sprintf("%ds", frame*3),
@@ -599,7 +599,7 @@ func TestStuckDetector_ReplaysSession260829(t *testing.T) {
 			}
 		}
 	}
-	if s.streak > maxRepeatToolCalls {
+	if s.streak > MaxRepeatToolCalls {
 		t.Errorf("identical-call streak reached %d; no call in this session repeated its own args", s.streak)
 	}
 }

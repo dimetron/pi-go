@@ -839,17 +839,25 @@ func (a *Agent) Run(ctx context.Context, sessionID string, userMessage string) i
 
 // RunStreaming sends a user message with SSE streaming enabled.
 func (a *Agent) RunStreaming(ctx context.Context, sessionID string, userMessage string) iter.Seq2[*session.Event, error] {
+	return withEmptyTurnRetry(ctx, userMessage, func(text string) iter.Seq2[*session.Event, error] {
+		return a.RunWith(ctx, sessionID, text, adkagent.RunConfig{
+			StreamingMode: adkagent.StreamingModeSSE,
+		})
+	})
+}
+
+// RunWith sends a user message with the caller's RunConfig. The run session
+// (internal/run) uses it to give each ADK run its own model-call limit; the
+// pre-turn hook and dangling-call repair apply as for Run.
+func (a *Agent) RunWith(ctx context.Context, sessionID string, userMessage string, rc adkagent.RunConfig) iter.Seq2[*session.Event, error] {
 	if err := a.runPreTurn(ctx, sessionID); err != nil {
 		return failedRun(err)
 	}
 	if err := a.repairDanglingCalls(ctx, sessionID); err != nil {
 		return failedRun(err)
 	}
-	return withEmptyTurnRetry(ctx, userMessage, func(text string) iter.Seq2[*session.Event, error] {
-		return a.runner.Run(ctx, DefaultUserID, sessionID, genai.NewContentFromText(text, genai.RoleUser), adkagent.RunConfig{
-			StreamingMode: adkagent.StreamingModeSSE,
-		})
-	})
+	msg := genai.NewContentFromText(userMessage, genai.RoleUser)
+	return a.runner.Run(ctx, DefaultUserID, sessionID, msg, rc)
 }
 
 // failedRun returns a single-error sequence, so a pre-turn failure surfaces

@@ -13,6 +13,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/dimetron/pi-go/internal/agent"
+	agentrun "github.com/dimetron/pi-go/internal/run"
 	"github.com/dimetron/pi-go/internal/tools"
 )
 
@@ -200,9 +201,9 @@ func TestRunAgentLoop_AbortsIdenticalSuccessfulCallLoop(t *testing.T) {
 	if res.doneErr == nil || !strings.Contains(res.doneErr.Error(), "aborted") {
 		t.Fatalf("expected loop-aborted error, got %v", res.doneErr)
 	}
-	// Bounded per attempt: the turn is retried maxStuckRecoveries times with
+	// Bounded per attempt: the turn is retried agentrun.MaxStuckRecoveries times with
 	// the reason fed back to the model before the run is ended.
-	if want := maxRepeatToolCalls * (1 + maxStuckRecoveries); len(res.toolCalls) > want {
+	if want := agentrun.MaxRepeatToolCalls * (1 + agentrun.MaxStuckRecoveries); len(res.toolCalls) > want {
 		t.Fatalf("detector allowed %d identical calls (want <= %d)", len(res.toolCalls), want)
 	}
 }
@@ -219,7 +220,7 @@ func TestRunAgentLoop_AbortsSameToolVaryingArgs(t *testing.T) {
 	if res.doneErr == nil || !strings.Contains(res.doneErr.Error(), "aborted") {
 		t.Fatalf("expected loop-aborted error, got %v", res.doneErr)
 	}
-	if want := maxToolErrorStreak * (1 + maxStuckRecoveries); len(res.toolCalls) > want {
+	if want := agentrun.MaxToolErrorStreak * (1 + agentrun.MaxStuckRecoveries); len(res.toolCalls) > want {
 		t.Fatalf("same-tool guard allowed %d failing calls (want <= %d)", len(res.toolCalls), want)
 	}
 }

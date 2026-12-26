@@ -4,14 +4,16 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	agentrun "github.com/dimetron/pi-go/internal/run"
 )
 
 func TestStuckErrIsRecoverable(t *testing.T) {
-	err := stuckErr(true, "model repeated a 106-character phrase 12 times")
+	err := agentrun.StuckErr(true, "model repeated a 106-character phrase 12 times")
 
-	var stuck *stuckError
+	var stuck *agentrun.StuckError
 	if !errors.As(err, &stuck) {
-		t.Fatalf("stuckErr returned %T, want *stuckError so the run loop can recover", err)
+		t.Fatalf("stuckErr returned %T, want *agentrun.StuckError so the run loop can recover", err)
 	}
 	if stuck.Detail() != "model repeated a 106-character phrase 12 times" {
 		t.Fatalf("Detail() = %q, want the detector's reason verbatim", stuck.Detail())
@@ -24,8 +26,8 @@ func TestStuckErrIsRecoverable(t *testing.T) {
 }
 
 func TestStuckErrNilWhenNotStuck(t *testing.T) {
-	if err := stuckErr(false, "ignored"); err != nil {
-		t.Fatalf("stuckErr(false) = %v, want nil", err)
+	if err := agentrun.StuckErr(false, "ignored"); err != nil {
+		t.Fatalf("agentrun.StuckErr(false) = %v, want nil", err)
 	}
 }
 
@@ -35,7 +37,7 @@ func TestStuckErrNilWhenNotStuck(t *testing.T) {
 // conversation tells the model what went wrong.
 func TestRecoverStuckPromptNamesTheFailure(t *testing.T) {
 	detail := "identical tool call \"read\" repeated 10 times"
-	got := recoverStuckPrompt(detail)
+	got := agentrun.RecoverPrompt(detail)
 
 	if !strings.Contains(got, detail) {
 		t.Fatalf("recovery prompt does not contain the detector's reason %q:\n%s", detail, got)
@@ -55,10 +57,10 @@ func TestRecoverStuckPromptNamesTheFailure(t *testing.T) {
 // unbounded retry turns a runaway loop into a runaway bill, which is the exact
 // thing the stuck detector exists to prevent.
 func TestMaxStuckRecoveriesIsBounded(t *testing.T) {
-	if maxStuckRecoveries < 1 {
-		t.Fatalf("maxStuckRecoveries = %d, want >= 1 or the feature does nothing", maxStuckRecoveries)
+	if agentrun.MaxStuckRecoveries < 1 {
+		t.Fatalf("agentrun.MaxStuckRecoveries = %d, want >= 1 or the feature does nothing", agentrun.MaxStuckRecoveries)
 	}
-	if maxStuckRecoveries > 3 {
-		t.Fatalf("maxStuckRecoveries = %d: each attempt costs a full turn, keep the budget small", maxStuckRecoveries)
+	if agentrun.MaxStuckRecoveries > 3 {
+		t.Fatalf("agentrun.MaxStuckRecoveries = %d: each attempt costs a full turn, keep the budget small", agentrun.MaxStuckRecoveries)
 	}
 }
