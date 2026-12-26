@@ -20,6 +20,7 @@ import (
 	"github.com/dimetron/pi-go/internal/extension"
 	"github.com/dimetron/pi-go/internal/logger"
 	"github.com/dimetron/pi-go/internal/otel"
+	"github.com/dimetron/pi-go/internal/provider"
 	"github.com/dimetron/pi-go/internal/retry"
 	"github.com/dimetron/pi-go/internal/tools"
 )
@@ -1273,6 +1274,10 @@ func (m *model) streamTurn(
 			}
 		}
 
+		if text := finishWarning(ev); text != "" {
+			ch <- agentWarningMsg{text: text}
+		}
+
 		if ev.Content == nil {
 			continue
 		}
@@ -2157,4 +2162,36 @@ func (m *model) enqueueHook(fn func()) {
 	default:
 		m.cfg.Logger.Errorf("lifecycle hook dropped: queue full (%d pending)", hookQueueDepth)
 	}
+}
+
+// finishWarning explains a final event whose finish reason is not a normal
+// stop: a refusal, a paused turn, a schema failure or an unrecognized stop
+// reason. Partial events and ordinary stops return "". The output-token cap
+// has its own warning in the caller.
+func finishWarning(ev *session.Event) string {
+	if ev == nil || ev.Partial {
+		return ""
+	}
+	raw, _ := ev.CustomMetadata[provider.MetaStopReason].(string)
+	details, _ := ev.CustomMetadata[provider.MetaStopDetails].(string)
+	var text string
+	switch ev.FinishReason {
+	case genai.FinishReasonSafety, genai.FinishReasonProhibitedContent:
+		text = "The model refused this request."
+	case genai.FinishReasonContinuation:
+		text = "The model paused the turn (pause_turn) before finishing; ask it to continue."
+	case genai.FinishReasonMalformedResponse:
+		text = "The model's output did not satisfy the required schema (" + raw + ")."
+	case genai.FinishReasonOther:
+		if raw == "" {
+			return ""
+		}
+		text = "The model stopped with an unrecognized reason: " + raw + "."
+	default:
+		return ""
+	}
+	if details != "" {
+		text += " " + details
+	}
+	return text
 }

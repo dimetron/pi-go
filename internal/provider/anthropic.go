@@ -365,16 +365,70 @@ func antGenaiToolsToBetaAnthropic(tools []*genai.Tool) []anthropic.BetaToolUnion
 	return out
 }
 
-// antStopReasonToGenai maps Anthropic stop reason to genai.FinishReason.
-func antStopReasonToGenai(reason anthropic.StopReason) genai.FinishReason {
+// Keys under which a response's CustomMetadata carries the raw Anthropic stop
+// reason and stop details when the turn did not end normally, so the TUI can
+// tell the user why (see antFinishReason).
+const (
+	MetaStopReason  = "pi_stop_reason"
+	MetaStopDetails = "pi_stop_details"
+)
+
+// Anthropic stop reasons the SDK has no constant for.
+const antStopSchemaEnforcementFailed = "schema_enforcement_failed"
+
+// antFinishReason maps an Anthropic stop reason to a genai.FinishReason. A
+// refusal, a paused turn and a schema failure each get their own reason
+// instead of reading as a normal stop; a context-window overflow maps to Other.
+func antFinishReason(reason string) genai.FinishReason {
 	switch reason {
-	case anthropic.StopReasonMaxTokens:
-		return genai.FinishReasonMaxTokens
-	case anthropic.StopReasonEndTurn, anthropic.StopReasonToolUse:
+	case "", string(anthropic.StopReasonEndTurn), string(anthropic.StopReasonToolUse),
+		string(anthropic.StopReasonStopSequence):
 		return genai.FinishReasonStop
+	case string(anthropic.StopReasonMaxTokens):
+		return genai.FinishReasonMaxTokens
+	case string(anthropic.StopReasonRefusal):
+		return genai.FinishReasonSafety
+	case string(anthropic.StopReasonPauseTurn):
+		return genai.FinishReasonContinuation
+	case antStopSchemaEnforcementFailed:
+		return genai.FinishReasonMalformedResponse
+	case string(anthropic.StopReasonModelContextWindowExceeded):
+		return genai.FinishReasonOther
 	default:
+		// Unknown to this build: treated as a normal stop, as before.
 		return genai.FinishReasonStop
 	}
+}
+
+// antStopMetadata builds the CustomMetadata for a response whose stop reason
+// is neither a normal stop nor the output cap; nil otherwise.
+func antStopMetadata(reason, details string) map[string]any {
+	switch antFinishReason(reason) {
+	case genai.FinishReasonStop, genai.FinishReasonMaxTokens:
+		return nil
+	}
+	md := map[string]any{MetaStopReason: reason}
+	if details != "" {
+		md[MetaStopDetails] = details
+	}
+	return md
+}
+
+// antRefusalDetails renders refusal stop_details as "category: explanation".
+func antRefusalDetails(category, explanation string) string {
+	switch {
+	case category != "" && explanation != "":
+		return category + ": " + explanation
+	case category != "":
+		return category
+	default:
+		return explanation
+	}
+}
+
+// antStopReasonToGenai maps Anthropic stop reason to genai.FinishReason.
+func antStopReasonToGenai(reason anthropic.StopReason) genai.FinishReason {
+	return antFinishReason(string(reason))
 }
 
 func antContentsToMessages(contents []*genai.Content, config *genai.GenerateContentConfig) ([]anthropic.MessageParam, string) {
@@ -533,6 +587,7 @@ type antStreamState struct {
 	text                string
 	toolUse             map[int]antToolUseAcc
 	stopReason          anthropic.StopReason
+	stopDetails         string
 	inputTokens         int64
 	outputTokens        int64
 	cacheReadTokens     int64
@@ -571,11 +626,12 @@ func buildAntFinalResponse(s *antStreamState) *model.LLMResponse {
 		}
 	}
 	return &model.LLMResponse{
-		Partial:       false,
-		TurnComplete:  true,
-		FinishReason:  antStopReasonToGenai(s.stopReason),
-		UsageMetadata: usage,
-		Content:       &genai.Content{Role: string(genai.RoleModel), Parts: finalParts},
+		Partial:        false,
+		TurnComplete:   true,
+		FinishReason:   antStopReasonToGenai(s.stopReason),
+		CustomMetadata: antStopMetadata(string(s.stopReason), s.stopDetails),
+		UsageMetadata:  usage,
+		Content:        &genai.Content{Role: string(genai.RoleModel), Parts: finalParts},
 	}
 }
 
@@ -658,6 +714,7 @@ func antHandleContentBlockDelta(e anthropic.ContentBlockDeltaEvent, state *antSt
 // reports.
 func antApplyMessageDelta(e anthropic.MessageDeltaEvent, state *antStreamState) {
 	state.stopReason = e.Delta.StopReason
+	state.stopDetails = antRefusalDetails(string(e.Delta.StopDetails.Category), e.Delta.StopDetails.Explanation)
 	state.outputTokens = e.Usage.OutputTokens
 	// Anthropic may also surface cache deltas in message_delta;
 	// take the last reported value (it's monotonically increasing
@@ -725,9 +782,11 @@ func antRunNonStreaming(ctx context.Context, client *anthropic.Client, params an
 		}
 	}
 	yield(&model.LLMResponse{
-		Partial:       false,
-		TurnComplete:  true,
-		FinishReason:  antStopReasonToGenai(message.StopReason),
+		Partial:      false,
+		TurnComplete: true,
+		FinishReason: antStopReasonToGenai(message.StopReason),
+		CustomMetadata: antStopMetadata(string(message.StopReason),
+			antRefusalDetails(string(message.StopDetails.Category), message.StopDetails.Explanation)),
 		UsageMetadata: usage,
 		Content:       &genai.Content{Role: string(genai.RoleModel), Parts: parts},
 	}, nil)
@@ -758,6 +817,7 @@ func antRunStreamingBeta(ctx context.Context, client *anthropic.BetaService, par
 			}
 		case anthropic.BetaRawMessageDeltaEvent:
 			state.stopReason = anthropic.StopReason(e.Delta.StopReason)
+			state.stopDetails = antRefusalDetails(string(e.Delta.StopDetails.Category), e.Delta.StopDetails.Explanation)
 			state.outputTokens = e.Usage.OutputTokens
 		}
 	}
@@ -855,9 +915,11 @@ func antRunNonStreamingBeta(ctx context.Context, client *anthropic.BetaService, 
 		}
 	}
 	yield(&model.LLMResponse{
-		Partial:       false,
-		TurnComplete:  true,
-		FinishReason:  antStopReasonToGenaiBeta(message.StopReason),
+		Partial:      false,
+		TurnComplete: true,
+		FinishReason: antStopReasonToGenaiBeta(message.StopReason),
+		CustomMetadata: antStopMetadata(string(message.StopReason),
+			antRefusalDetails(string(message.StopDetails.Category), message.StopDetails.Explanation)),
 		UsageMetadata: usage,
 		Content:       &genai.Content{Role: string(genai.RoleModel), Parts: parts},
 	}, nil)
@@ -923,12 +985,5 @@ func extractBetaAdvisorResultText(block anthropic.BetaContentBlockUnion) string 
 
 // antStopReasonToGenaiBeta maps an Anthropic BetaStopReason to genai.FinishReason.
 func antStopReasonToGenaiBeta(reason anthropic.BetaStopReason) genai.FinishReason {
-	switch reason {
-	case anthropic.BetaStopReasonMaxTokens:
-		return genai.FinishReasonMaxTokens
-	case anthropic.BetaStopReasonEndTurn, anthropic.BetaStopReasonToolUse:
-		return genai.FinishReasonStop
-	default:
-		return genai.FinishReasonStop
-	}
+	return antFinishReason(string(reason))
 }
