@@ -59,6 +59,7 @@ func PiHomeProtected() []string {
 		"*_auth.json*",
 		"plugins/installed.json*",
 		"sigstore",
+		"sessions/*/checkpoint",
 	}
 }
 
