@@ -832,8 +832,9 @@ func (a *Agent) Run(ctx context.Context, sessionID string, userMessage string) i
 	if err := a.repairDanglingCalls(ctx, sessionID); err != nil {
 		return failedRun(err)
 	}
-	msg := genai.NewContentFromText(userMessage, genai.RoleUser)
-	return a.runner.Run(ctx, DefaultUserID, sessionID, msg, adkagent.RunConfig{})
+	return withEmptyTurnRetry(ctx, userMessage, func(text string) iter.Seq2[*session.Event, error] {
+		return a.runner.Run(ctx, DefaultUserID, sessionID, genai.NewContentFromText(text, genai.RoleUser), adkagent.RunConfig{})
+	})
 }
 
 // RunStreaming sends a user message with SSE streaming enabled.
@@ -844,9 +845,10 @@ func (a *Agent) RunStreaming(ctx context.Context, sessionID string, userMessage 
 	if err := a.repairDanglingCalls(ctx, sessionID); err != nil {
 		return failedRun(err)
 	}
-	msg := genai.NewContentFromText(userMessage, genai.RoleUser)
-	return a.runner.Run(ctx, DefaultUserID, sessionID, msg, adkagent.RunConfig{
-		StreamingMode: adkagent.StreamingModeSSE,
+	return withEmptyTurnRetry(ctx, userMessage, func(text string) iter.Seq2[*session.Event, error] {
+		return a.runner.Run(ctx, DefaultUserID, sessionID, genai.NewContentFromText(text, genai.RoleUser), adkagent.RunConfig{
+			StreamingMode: adkagent.StreamingModeSSE,
+		})
 	})
 }
 
