@@ -26,6 +26,12 @@ type stream struct {
 	// notify is closed and replaced on every write, so any number of readers
 	// can wait for "something changed" without a per-reader channel.
 	notify chan struct{}
+
+	// spillTo, when set, names the file that receives the whole stream once it
+	// outgrows the buffer; spill is that file's writer, opened on first overflow.
+	spillTo func() string
+	spill   *spillWriter
+	spilled string
 }
 
 func newStream(limit int) *stream {
@@ -44,6 +50,7 @@ func (s *stream) Write(p []byte) (int, error) {
 		return 0, nil
 	}
 	s.mu.Lock()
+	s.teeLocked(p)
 	s.data = append(s.data, p...)
 	s.end += int64(len(p))
 	if over := len(s.data) - s.limit; over > 0 {
@@ -56,6 +63,42 @@ func (s *stream) Write(p []byte) (int, error) {
 	s.notify = make(chan struct{})
 	s.mu.Unlock()
 	return len(p), nil
+}
+
+// teeLocked starts the spill file the first time p would push bytes out of the
+// buffer, seeding it with everything held so far, and appends p to it from then
+// on. A stream that never overflows never touches the disk.
+func (s *stream) teeLocked(p []byte) {
+	if s.spill == nil && s.spillTo != nil && len(s.data)+len(p) > s.limit {
+		path := s.spillTo()
+		s.spillTo = nil
+		if path != "" {
+			if w, err := newSpillWriter(path); err == nil {
+				s.spill, s.spilled = w, path
+				_, _ = w.Write(s.data)
+			}
+		}
+	}
+	if s.spill != nil {
+		_, _ = s.spill.Write(p)
+	}
+}
+
+// closeSpill flushes and closes the spill file once the command has exited.
+func (s *stream) closeSpill() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.spill != nil {
+		_ = s.spill.Close()
+	}
+}
+
+// spillFile returns the path of the full-output file, or "" if none was
+// written.
+func (s *stream) spillFile() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.spilled
 }
 
 // since returns the retained bytes at or after off, the offset to pass next

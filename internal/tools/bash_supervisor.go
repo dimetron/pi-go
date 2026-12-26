@@ -202,6 +202,9 @@ type runRequest struct {
 	command     string
 	timeout     time.Duration
 	idleTimeout time.Duration
+	// spill resolves where the full output goes once it outgrows the buffer; nil
+	// when there is no session directory to keep it in.
+	spill spillTarget
 }
 
 // Run executes command and blocks until it finishes, stalls, or exceeds its
@@ -259,6 +262,11 @@ func (s *BashSupervisor) start(ctx context.Context, req runRequest) (*bashProc, 
 		done:        make(chan struct{}),
 	}
 
+	if req.spill.ok {
+		p.stdout.spillTo = func() string { return req.spill.path("") }
+		p.stderr.spillTo = func() string { return req.spill.path(".stderr") }
+	}
+
 	cmd := shellCommand(runCtx, req.command)
 	cmd.Dir = req.dir
 	cmd.Stdout = &sinkWriter{proc: p, stream: p.stdout, kind: "output"}
@@ -276,6 +284,8 @@ func (s *BashSupervisor) start(ctx context.Context, req runRequest) (*bashProc, 
 	go func() {
 		p.waitErr = cmd.Wait()
 		p.exitCode = exitCodeOf(p.waitErr)
+		p.stdout.closeSpill()
+		p.stderr.closeSpill()
 		close(p.done)
 	}()
 
@@ -349,6 +359,7 @@ func (s *BashSupervisor) finish(p *bashProc) BashOutput {
 		ExitCode: exitCode,
 		Note:     droppedNote(p.stdout.droppedBytes() + p.stderr.droppedBytes()),
 	}
+	out = p.withSpill(out)
 	// A failure to start at all (bad interpreter, missing cwd) surfaces through
 	// waitErr rather than an exit status, and would otherwise read as a silent
 	// success with no output.
@@ -393,7 +404,7 @@ func (s *BashSupervisor) background(p *bashProc, reason string) BashOutput {
 		note += " " + d
 	}
 
-	return BashOutput{
+	return p.withSpill(BashOutput{
 		Stdout:      outStr,
 		Stderr:      errStr,
 		ExitCode:    -1,
@@ -404,7 +415,20 @@ func (s *BashSupervisor) background(p *bashProc, reason string) BashOutput {
 		Timeout:     p.timeout.String(),
 		IdleTimeout: p.idleTimeout.String(),
 		Note:        note,
+	})
+}
+
+// withSpill records where the full output went when a stream overflowed. The
+// stdout file is the result's path; a stderr overflow is named in the note.
+func (p *bashProc) withSpill(out BashOutput) BashOutput {
+	out.FullOutputPath = p.stdout.spillFile()
+	if out.FullOutputPath != "" {
+		out.Note = appendNote(out.Note, "The whole stdout, including the dropped start, is in "+out.FullOutputPath+".")
 	}
+	if errPath := p.stderr.spillFile(); errPath != "" {
+		out.Note = appendNote(out.Note, "The full stderr is in "+errPath+".")
+	}
+	return out
 }
 
 // limitsHint states the limits a command ran under and what to do about them.
