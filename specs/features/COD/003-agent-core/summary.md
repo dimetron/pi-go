@@ -41,6 +41,9 @@ scripted fake OpenAI-compatible server:
   which does not offer `todo`. With the full tool set it called `todo` in three
   of three runs, including `in_progress` to `completed`.
 
+- `make test-e2e`: every package passes except `internal/atif`
+  `TestE2EMalformedEventResilience`, which fails the same way on `main`.
+
 ## Not verified
 
 - A full-size model from a hosted provider.

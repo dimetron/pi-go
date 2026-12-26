@@ -427,6 +427,23 @@ refuses while a turn is running.
   too large. An untracked, un-ignored secret *is* copied into the store.
 - Checkpoints are taken by the TUI. Print, JSON, RPC and ACP/A2A runs take none.
 
+### Subagent results
+
+Each agent a `subagent` call runs returns:
+
+- `status`: `answered`, `failed`, or `stopped` (cut off by a time limit or a kill, so
+  the result is partial).
+- `summary` and `result`: the first paragraph of the answer, and the answer. A
+  result cut to the output cap has its whole text at `full_output_path`.
+- `files_changed`: the paths the child asked its write and edit tools to change.
+- `usage`: the child's token usage, also counted against the parent session.
+- `session_id`, `duration` and, on failure, `error`.
+
+ACP and codex subagents report no `usage` or `files_changed`.
+
+Subagents do not nest by default: a child has no `subagent` tool.
+`PI_SUBAGENT_MAX_DEPTH` changes the limit (default 1; 0 turns subagents off).
+
 ### Background subagents
 
 The `subagent` tool can start an agent with `background: true`: it returns a
