@@ -1203,7 +1203,7 @@ func dispatchMode(ctx context.Context, mode, prompt string, ag *agent.Agent, ses
 			if sess, err = rd.NewSession(ag, sessionID); err != nil {
 				return fmt.Errorf("starting run session: %w", err)
 			}
-			defer sess.Stop(run.StopShutdown)
+			defer sess.Shutdown(run.ShutdownWait)
 			if rd.Background != nil {
 				rd.Background.SetSink(run.BackgroundSink(sess))
 			}

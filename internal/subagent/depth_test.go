@@ -2,7 +2,10 @@ package subagent
 
 import (
 	"context"
+	"os"
 	"os/exec"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -65,10 +68,34 @@ printf '{"type":"message_end"}\n'
 	}
 }
 
+// TestHelperExit is not a test: it is the child TestIsKilledBySignalTellsExitFromKill
+// starts, to exit with a chosen code on any OS.
+func TestHelperExit(t *testing.T) {
+	code := os.Getenv("PI_TEST_HELPER_EXIT")
+	if code == "" {
+		t.Skip("helper process")
+	}
+	n, _ := strconv.ParseUint(code, 10, 32)
+	os.Exit(int(n))
+}
+
+func helperExit(code uint32) error {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperExit$")
+	cmd.Env = append(os.Environ(), "PI_TEST_HELPER_EXIT="+strconv.FormatUint(uint64(code), 10))
+	return cmd.Run()
+}
+
 func TestIsKilledBySignalTellsExitFromKill(t *testing.T) {
-	exit := exec.Command("sh", "-c", "exit 3").Run()
-	if isKilledBySignal(exit) {
+	if isKilledBySignal(helperExit(3)) {
 		t.Error("a plain non-zero exit is not a kill")
+	}
+	if runtime.GOOS == "windows" {
+		// No signals: the OS ends a process with an NTSTATUS code, here
+		// STATUS_CONTROL_C_EXIT, which is what a console Ctrl-C or close gives.
+		if !isKilledBySignal(helperExit(0xC000013A)) {
+			t.Error("an NTSTATUS termination is a kill")
+		}
+		return
 	}
 	kill := exec.Command("sh", "-c", "kill -9 $$").Run()
 	if !isKilledBySignal(kill) {

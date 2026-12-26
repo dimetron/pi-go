@@ -240,7 +240,10 @@ func TestLinkedWorktreeUsesCommonInfoExclude(t *testing.T) {
 	p := newRepo(t)
 	write(t, filepath.Join(p, ".git", "info", "exclude"), "excluded.txt\n")
 	wt := filepath.Join(filepath.Dir(p), "linked")
-	git(t, p, "worktree", "add", "-q", "-b", "wt", wt)
+	// Git for Windows ships core.autocrlf=true, which would check tracked.txt
+	// out as "one\r\n"; a snapshot keeps the bytes as they are, so the test pins
+	// the checkout the way newRepo writes its files.
+	git(t, p, "-c", "core.autocrlf=false", "worktree", "add", "-q", "-b", "wt", wt)
 	if fi, err := os.Stat(filepath.Join(wt, ".git")); err != nil || fi.IsDir() {
 		t.Fatal("expected a .git file")
 	}

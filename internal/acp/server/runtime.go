@@ -276,7 +276,7 @@ func initPiSessionState(ctx context.Context, rt RuntimeConfig, turn PromptTurn) 
 		approver:    res.approver,
 		background:  res.runtime.Background,
 		cleanup: func() {
-			sess.Stop(run.StopShutdown)
+			sess.Shutdown(run.ShutdownWait)
 			cleanup()
 		},
 	}, nil

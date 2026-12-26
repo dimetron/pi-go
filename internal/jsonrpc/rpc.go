@@ -246,7 +246,7 @@ func (s *Server) streamRun(ctx context.Context, enc *json.Encoder, sessionID, te
 		_ = enc.Encode(Event{Type: "message_end"})
 		return
 	}
-	defer sess.Stop(run.StopShutdown)
+	defer sess.Shutdown(run.ShutdownWait)
 	if s.prefix != nil {
 		text = s.prefix() + text
 	}

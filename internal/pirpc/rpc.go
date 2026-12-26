@@ -501,12 +501,16 @@ func (s *Server) flushSteers() {
 func (s *Server) abort() {
 	s.mu.Lock()
 	s.steerQ, s.steerInFlight = nil, false
-	running := s.started > s.ended
+	counted := s.started > s.ended
 	s.mu.Unlock()
 	if s.ensureSession() != nil {
 		return
 	}
-	s.sess.Stop(run.StopUser)
+	// The pump counts a turn when it consumes the turn's first event, which can
+	// come after the turn is already running: the session's own answer says
+	// whether there is a turn whose settle the pump will still emit. Settling it
+	// here as "dropped" would put its agent_settled before its agent_start.
+	running := s.sess.Stop(run.StopUser) || counted
 	if !running {
 		s.settleDropped()
 	}

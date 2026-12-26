@@ -90,7 +90,7 @@ func (o *oneShot) more(ctx context.Context) (follows bool, note string) {
 func (o *oneShot) Close() {
 	o.unhook()
 	o.detach()
-	o.sess.Stop(run.StopShutdown)
+	o.sess.Shutdown(run.ShutdownWait)
 }
 
 // turnError is the error a one-shot mode returns for a turn that did not end

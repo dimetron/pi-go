@@ -166,9 +166,14 @@ func (s *Session) Subscribe() (<-chan Event, func()) {
 }
 
 // Stop cancels the running input and drops queued ones. With StopShutdown the
-// session also ends.
-func (s *Session) Stop(reason StopReason) {
+// session also ends. It reports whether an input was running (taken off the
+// queue, its TurnEnd not yet emitted): that input ends with a TurnEnd, while
+// the ones dropped end with nothing. A front end that counts inputs from the
+// event stream cannot tell the two apart itself, because the stream lags: an
+// input can be running before its first event has been consumed.
+func (s *Session) Stop(reason StopReason) (wasRunning bool) {
 	s.mu.Lock()
+	wasRunning = s.running
 	s.follow, s.steers = nil, nil
 	if s.cancel != nil {
 		s.cancel()
@@ -180,6 +185,29 @@ func (s *Session) Stop(reason StopReason) {
 	}
 	s.settleLocked()
 	s.mu.Unlock()
+	return wasRunning
+}
+
+// ShutdownWait is how long a front end that is about to exit waits for its
+// session to wind down (kill the commands of the input it was running).
+const ShutdownWait = 5 * time.Second
+
+// Shutdown ends the session and waits, at most wait, for its goroutine to exit.
+// Stop alone returns at once: the running input is only canceled, and a tool it
+// was running (a foreground command and its process group) is killed by the
+// goroutine that observes the cancellation. A process that exits before that
+// goroutine has run leaves the command behind. It reports whether the session
+// had finished within wait.
+func (s *Session) Shutdown(wait time.Duration) bool {
+	s.Stop(StopShutdown)
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-s.done:
+		return true
+	case <-t.C:
+		return false
+	}
 }
 
 // Idle returns a channel that is closed once nothing is running or queued. It
