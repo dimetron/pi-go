@@ -337,6 +337,10 @@ pi --session <id>  # resume specific session
 pi --system "..." # custom system instructions
 pi --url "..."    # custom API endpoint URL
 
+# Bound a run
+pi --max-steps 40  # model calls one prompt may use (default 100; negative: unlimited)
+pi --background-timeout 5m  # print/JSON: how long to wait for background subagents (default 20m)
+
 # Non-interactive modes
 pi --mode print "explain this codebase"
 pi --mode json "list all TODO comments"
@@ -372,6 +376,7 @@ reconstruct the text; that is how every consumer uses it.
 | `/branch`       | Create a conversation branch                             |
 | `/commit`       | Generate and apply a git commit                          |
 | `/compact`      | Compact session history                                  |
+| `/undo`         | Restore the files to before the last turn; `/undo redo` reverses it (see below) |
 | `/agents`       | Show running subagents                                   |
 | `/history`      | Show command history                                     |
 | `/plan`         | Start a Plan-Driven Development (PDD) session (auto-resumes if a spec exists) |
@@ -384,6 +389,99 @@ reconstruct the text; that is how every consumer uses it.
 | `/audit`        | Scan skills for hidden Unicode threats                   |
 | `/clear`        | Clear conversation                                       |
 | `/exit`         | Exit the agent                                           |
+
+### Step budget
+
+One prompt may use at most `--max-steps` model calls (config key `maxSteps`,
+default 100; a negative value is unlimited). The budget counts every model call
+of that prompt, including retries and recovery passes. On the last step the
+model is asked to report where it got to and any tool call it makes is dropped,
+so the run ends with a written answer instead of being cut off. This is the same
+in the TUI, print, JSON, RPC and ACP/A2A modes. A prompt you type while a turn
+is running reaches the model at its next step without cancelling the tools that
+are running; Esc still cancels at once.
+
+### The todo list
+
+The agent keeps a task list with the `todo` tool. Each call replaces the whole
+list, the sidebar shows it, and the list is the last `todo` result of the
+session, so `--continue` and branches bring it back with no extra file.
+
+### Undo: file checkpoints
+
+Before each prompt you type, pi snapshots the project's files into a git
+directory of its own under the session (`~/.pi-go/sessions/<id>/checkpoint`),
+leaving your index, branches and history alone. The snapshot includes untracked
+files and whatever `bash` changed, and skips ignored files.
+
+`/undo` lists the files it would change, asks for confirmation (Enter restores,
+Esc cancels), restores the files, and tells the model on its next turn that they
+were restored. `/undo redo` returns to the state before the last `/undo`. It
+refuses while a turn is running.
+
+- Restoring **deletes files created since the checkpoint**, including files you
+  made yourself in an editor; the list shows them before you confirm.
+- Nested repositories and submodules are not covered, and untracked files over
+  2 MiB are left out; pi says so once. The store is off, with one notice, when
+  the project is your home or root directory, is not a git repository, or is
+  too large. An untracked, un-ignored secret *is* copied into the store.
+- Checkpoints are taken by the TUI. Print, JSON, RPC and ACP/A2A runs take none.
+
+### Subagent results
+
+Each agent a `subagent` call runs returns:
+
+- `status`: `answered`, `failed`, or `stopped` (cut off by a time limit or a kill, so
+  the result is partial).
+- `summary` and `result`: the first paragraph of the answer, and the answer. A
+  result cut to the output cap has its whole text at `full_output_path`.
+- `files_changed`: the paths the child asked its write and edit tools to change.
+- `usage`: the child's token usage, also counted against the parent session.
+- `session_id`, `duration` and, on failure, `error`.
+
+ACP and codex subagents report no `usage` or `files_changed`.
+
+Subagents do not nest by default: a child has no `subagent` tool.
+`PI_SUBAGENT_MAX_DEPTH` changes the limit (default 1; 0 turns subagents off).
+
+### Background subagents
+
+The `subagent` tool can start an agent with `background: true`: it returns a
+handle at once and the model keeps working. When the agent finishes, its result
+reaches the model as a message marked as subagent output (another model's text,
+to weigh, not to obey). `{action: "list"}` shows the runs and
+`{action: "stop", handle: "<handle>"}` (or `"all"`) stops them. Stopping or
+exiting pi kills every child's process group (a pi killed with SIGKILL can leave
+children behind).
+
+How a result is delivered depends on the front end:
+
+- **TUI, RPC (`--mode rpc`)**: a follow-up turn, started when the model is idle.
+- **Print and JSON**: pi waits for the children after the turn ends, for at most
+  `--background-timeout` (default: the subagent absolute timeout, 20m), then
+  stops them. Each result runs as a further turn of the same run.
+- **ACP, A2A and the socket server**: a prompt is a request, so a result that
+  arrives between prompts is held and put in front of the next prompt.
+
+A subagent call counts as read-only, and runs in parallel with other read-only
+calls, when the agent it names cannot change your files (a worktree agent, or
+one whose `tools` list has no `write`, `edit` or `bash`). Every other batch that
+contains a mutating call runs one call at a time, in order.
+
+### Behaviour changes in the agent core
+
+Every front end now runs prompts through one run session, so these hold in the
+TUI, print, JSON, RPC, socket, ACP and A2A modes alike:
+
+- A prompt sent while a turn is running is queued (or steers the turn); it never
+  starts a second writer.
+- A transient provider error is retried, a context overflow compacts once and
+  resumes, and a looping model gets a recovery prompt (at most twice).
+- A reply cut off at the output limit runs no tool call and continues once.
+- A batch with a mutating tool call runs sequentially, in call order.
+- `permissions` rules apply to every tool call (see Permission rules); with no
+  rules configured nothing changes.
+- Exit, Ctrl-C and `Stop` kill background subagents.
 
 ### Goals: work that outlives a turn
 
@@ -594,6 +692,55 @@ are skipped and a notice on stderr says so.
 
 For containers and CI, where the working tree is your own deployment, set
 `PI_TRUST_PROJECT=1`. Your own `~/.pi-go` files are never gated.
+
+### Permission rules
+
+The `permissions` key in `~/.pi-go/config.json` (and in a project
+`.pi-go/config.json` you have approved) lists rules that allow, ask about or
+deny tool calls:
+
+```json
+"permissions": [
+  {"effect_class": "exec",     "match": "git push*", "action": "ask"},
+  {"effect_class": "fs-write", "match": "**/.env*",  "action": "deny"}
+]
+```
+
+A rule names an `effect_class` (`fs-read`, `fs-write`, `exec`, `net`,
+`subagent`) or a single `tool`, an optional `match` and an `action`. `match` is
+compared with the call's subject: the path for file tools (`write` and `edit`
+both fall under `fs-write`), the command for `bash`, the query or URL for
+network tools, the agent name for `subagent`. Paths are made absolute and
+symlinks are resolved before matching; `**` spans directories, and matching
+ignores case on macOS and Windows. Rules apply in order, user rules then
+project rules, and the last match wins. A user `deny` is final: no project rule
+can undo it. A call no rule matches is allowed. A project's rules apply only
+once you have approved its config (see above).
+
+`ask` prompts you, one question at a time. Answering "always" saves an allow
+for that exact tool and path or command in `~/.pi-go/permissions.json`; it
+settles later `ask` rules but never overrides a `deny`. The file tools cannot
+read or write that file. Without an interactive approver an `ask` is a refusal.
+A malformed rule (an unknown field, class or action) stops pi at startup with a
+message naming the rule.
+
+Who can answer an `ask`:
+
+- **TUI**: a prompt in the transcript. `y` allows once, `a` always, `n` or Esc
+  denies; the turn stays paused until you answer or cancel it.
+- **ACP** (editors): the client's permission dialog (`session/request_permission`)
+  with allow once, allow always and deny.
+- **A2A, `--mode rpc`, the socket server, print and JSON**: nobody can answer, so
+  every `ask` is a denial. Use `allow` or `deny` rules there. (A2A could pause a
+  task in `input-required`, but a tool call cannot be suspended across it yet.)
+- **Subagents** load the same rules and have no approver, so `ask` denies there too.
+
+**Rules are a guard against mistakes, not a sandbox.** They see only what a
+tool call's arguments say. A `bash` command that redirects output
+(`echo x > .env`) writes a file no `fs-write` rule sees, and a rule on one
+command does not stop another program from doing the same thing. ACP and codex
+subagents run their own tools outside pi-go's tool layer, so these rules do not
+cover them.
 
 ### Provider base URLs
 

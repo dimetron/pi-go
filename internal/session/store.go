@@ -90,6 +90,11 @@ type Meta struct {
 	// Agent records this session's place in a /run or /plan agent tree. It is
 	// absent for ordinary interactive sessions.
 	Agent *AgentContext `json:"agentContext,omitempty"`
+
+	// ParentSessionID is the session that spawned this one as a subagent. It
+	// mirrors Agent.ParentID at the top level so a child can be tied to its
+	// parent without knowing the agent-context layout.
+	ParentSessionID string `json:"parent_session_id,omitempty"`
 }
 
 // GoalStatus is where a session objective sits in its lifecycle.
@@ -912,6 +917,10 @@ func (s *FileService) UpdateAgentContext(sessionID string, ctx *AgentContext) er
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	sess.meta.Agent = ctx
+	sess.meta.ParentSessionID = ""
+	if ctx != nil {
+		sess.meta.ParentSessionID = ctx.ParentID
+	}
 	sessionDir := filepath.Join(s.baseDir, sessionID)
 	return writeMeta(sessionDir, &sess.meta)
 }

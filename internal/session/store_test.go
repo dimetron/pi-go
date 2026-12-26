@@ -2537,3 +2537,30 @@ func TestGoal_UnknownSession(t *testing.T) {
 		t.Error("GetGoal on an unknown session returned no error")
 	}
 }
+
+func TestUpdateAgentContextRecordsParentSessionID(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := NewFileService(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := svc.Create(context.Background(), &session.CreateRequest{AppName: "pi", UserID: "u", SessionID: "child"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := resp.Session.ID()
+	if err := svc.UpdateAgentContext(id, &AgentContext{ParentID: "parent-1"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, id, "meta.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta["parent_session_id"] != "parent-1" {
+		t.Errorf("meta.json parent_session_id = %v", meta["parent_session_id"])
+	}
+}

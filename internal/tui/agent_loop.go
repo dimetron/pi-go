@@ -2,12 +2,9 @@ package tui
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"iter"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -20,87 +17,10 @@ import (
 	"github.com/dimetron/pi-go/internal/extension"
 	"github.com/dimetron/pi-go/internal/logger"
 	"github.com/dimetron/pi-go/internal/otel"
-	"github.com/dimetron/pi-go/internal/retry"
-)
-
-const (
-	// maxRepeatToolCalls is the number of identical consecutive tool calls
-	// before the loop is considered stuck and aborted. A repeated call whose
-	// result changes resets the count (see observeResult): polling tools like
-	// bash_wait repeat identical args by design, and only identical results
-	// make the repetition meaningless.
-	maxRepeatToolCalls = 10
-
-	// maxRunningPollRepeats is the identical-call threshold that replaces
-	// maxRepeatToolCalls while a bash poll's command is still running.
-	//
-	// A poll that returns byte-identical output is not evidence of a loop when
-	// the command behind it is alive: ffmpeg's palettegen pass, a linker, a
-	// test binary mid-run — all go quiet for tens of seconds while working, and
-	// at roughly three seconds per model round-trip ten identical polls is
-	// under half a minute of silence. Ten was a threshold set for tools whose
-	// target is static, and re-reading an unchanged file ten times really is a
-	// loop; waiting on a live process is not, so it gets its own budget.
-	//
-	// Deliberately large rather than unbounded: a model polling a hung handle
-	// forever should still be stopped eventually, and the poll's own wait_ms
-	// paces the spin in the meantime.
-	maxRunningPollRepeats = 500
-
-	// maxRepeatErrorCalls aliases maxRepeatToolCalls for callers that frame
-	// the threshold as an error-streak rather than a call-streak. The
-	// underlying detector is identical — identical fingerprint = stuck.
-	maxRepeatErrorCalls = maxRepeatToolCalls
-
-	// maxToolErrorStreak is the number of consecutive failures of the same
-	// tool name (regardless of args) before the loop is aborted. Catches the
-	// "flailing" pattern where the model tries a different argument each
-	// turn but the call still fails.
-	maxToolErrorStreak = 10
-
-	// recentWindowSize is the sliding window of tool-call fingerprints kept
-	// for repetition detection.
-	recentWindowSize = 12
-
-	// maxOutputRepeats is the number of back-to-back copies of one phrase in
-	// the model's own output before the turn is called degenerate.
-	//
-	// Set low enough to catch a model that repeats a single intent while
-	// varying its tool calls just enough to dodge the identical-call streak
-	// (session 260903-1012-bf620-ef665 repeated one phrase 8 times and burned
-	// the full 65536-token output budget before being cut off). 6 copies of a
-	// ~100-char phrase is ~600 bytes of output — far too little to be a
-	// legitimate answer, and well under the 512-byte scan cadence.
-	maxOutputRepeats = 6
-
-	// outputWindowBytes is the rolling tail of streamed output kept for
-	// repetition detection. It has to hold maxOutputRepeats copies of the
-	// longest phrase worth catching (~680 bytes).
-	outputWindowBytes = 8192
-
-	// outputProbeBytes is the suffix matched against earlier output to find
-	// the length of the phrase being repeated.
-	outputProbeBytes = 48
-
-	// minOutputPeriod is the shortest phrase treated as a repetition unit.
-	// Below this, ordinary output (indentation, ASCII art) is periodic often
-	// enough to matter.
-	minOutputPeriod = 16
-
-	// minPeriodVariety is how many distinct bytes the repeating phrase must
-	// contain. A rule of dashes or a run of spaces is perfectly periodic and
-	// perfectly harmless; a sentence the model cannot stop restating is not.
-	minPeriodVariety = 8
-
-	// outputCheckEvery is how much new output accumulates between scans.
-	// Scanning per token would put a linear search in the streaming path.
-	outputCheckEvery = 512
-
-	// maxStuckRecoveries is how many times a stuck turn is handed back to the
-	// model with the detector's reason before the run is ended for real.
-	// Deliberately small: repetition that survives being named is not going to
-	// be fixed by naming it a third time, and each attempt costs a whole turn.
-	maxStuckRecoveries = 2
+	"github.com/dimetron/pi-go/internal/permission"
+	"github.com/dimetron/pi-go/internal/provider"
+	agentrun "github.com/dimetron/pi-go/internal/run"
+	"github.com/dimetron/pi-go/internal/tools"
 )
 
 // extractAgentType returns a label for the subagent tool call by inspecting
@@ -148,483 +68,6 @@ func extractAgentType(args map[string]any) string {
 	return ""
 }
 
-// stuckDetector tracks recent tool calls and detects repetition loops.
-type stuckDetector struct {
-	recent     []recentCall // ring of call+result pairs (len <= recentWindowSize)
-	recentSeq  int          // monotonic id handed to each entry in recent
-	lastPrint  string       // fingerprint of last tool call
-	lastName   string       // tool name behind lastPrint
-	lastResult string       // fingerprint of the streak's previous result ("" = none yet)
-	streak     int          // consecutive identical tool calls with identical results
-	// livePoll is set while the streak's tool is a bash poll whose last
-	// response reported the command still running. It swaps the identical-call
-	// threshold for maxRunningPollRepeats — see repeatLimit.
-	livePoll bool
-	// Two error detectors run in parallel. The args-aware streak keys on the
-	// call fingerprint, so only the same tool call failing repeatedly counts;
-	// the name-only streak keys on the tool name and compounds only across
-	// distinct model messages, so a batch of different calls in one message is
-	// a single attempt rather than a streak. See observeError.
-	callInfo       map[string]callRecord // call ID -> fingerprint + message, for response correlation
-	lastCallByName map[string]callRecord // name -> most recent call, fallback when a response carries no/unknown ID
-	msgSeq         int                   // per-event counter; calls in the same event share it
-	lastErrFP      string                // fingerprint of the previous error (args-aware streak)
-	errFPStreak    int                   // consecutive errors of the same call fingerprint
-	lastErrTool    string                // name of last tool that errored
-	errStreak      int                   // consecutive errors of that tool across distinct messages
-	lastErrBatch   int                   // message sequence of the call the last error answered
-	outBuf         string                // rolling tail of the model's own output
-	outSince       int                   // bytes of output since the last repetition scan
-}
-
-// callRecord is what the detector remembers about an observed tool call so a
-// later response can be correlated back to it: the call's fingerprint (for the
-// args-aware error streak), the message it appeared in (for the name-only
-// cross-batch streak), and its slot in the repetition window (so the response
-// can be filed against the call it answers rather than against whichever call
-// happened to be observed last).
-type callRecord struct {
-	fp  string
-	msg int
-	seq int
-}
-
-// recentCall is one entry in the repetition window: a call, and what came back
-// from it. Both halves matter. Comparing calls alone cannot tell a model
-// spinning on a dead pattern from one driving several long-running jobs — the
-// fan-out of a parallel poll is a repeating sequence of fingerprints by
-// construction, and the only thing separating it from a genuine loop is that
-// its results keep changing. That is the rule observeResult already applies to
-// the identical-call streak; detectCycle applies it here.
-type recentCall struct {
-	call   string // call fingerprint
-	result string // result fingerprint; "" until the response arrives
-	seq    int    // matches the callRecord that produced it
-}
-
-// repeats reports whether c re-ran prev and got nothing new back.
-func (c recentCall) repeats(prev recentCall) bool {
-	return c.call == prev.call && c.result == prev.result
-}
-
-// volatileToolArgs address a slice of a target rather than the target itself.
-// A model paging through one file — read(x, offset 1), read(x, offset 230),
-// read(x, offset 240) — is repeating itself, but hashing the raw args makes
-// every one of those calls unique and hides the loop from the detector.
-var volatileToolArgs = map[string]bool{
-	"offset":     true,
-	"limit":      true,
-	"head_limit": true,
-	"start_line": true,
-	"end_line":   true,
-}
-
-// toolFingerprint produces a short hash of a tool call for comparison.
-// Pagination arguments are dropped first, so re-reading one file region by
-// region collapses to a single fingerprint. json.Marshal sorts map keys, so
-// the hash does not depend on argument order.
-func toolFingerprint(name string, args map[string]any) string {
-	h := sha256.New()
-	h.Write([]byte(name))
-	b, _ := json.Marshal(stableToolArgs(args))
-	h.Write(b)
-	return hex.EncodeToString(h.Sum(nil))[:16]
-}
-
-// stableToolArgs returns args without the volatile keys. The input map belongs
-// to the event being streamed, so it is copied rather than filtered in place.
-func stableToolArgs(args map[string]any) map[string]any {
-	stable := make(map[string]any, len(args))
-	for k, v := range args {
-		if volatileToolArgs[k] {
-			continue
-		}
-		stable[k] = v
-	}
-	return stable
-}
-
-// beginEvent advances the message counter so calls in one model event share a
-// batch identity. Responses later use it to tell a single batch of calls from
-// repeated attempts spread across turns.
-func (s *stuckDetector) beginEvent() {
-	s.msgSeq++
-}
-
-// observe records a tool call and returns true if the loop appears stuck.
-// id correlates the call to its later response (FunctionCall.ID). Calls with
-// an empty id cannot be correlated by ID, so they are remembered only by name
-// (see lastCallByName); observeError uses that fallback so a batch of ID-less
-// calls still reads as one message.
-func (s *stuckDetector) observe(id, name string, args map[string]any) (stuck bool, detail string) {
-	fp := toolFingerprint(name, args)
-	rec := callRecord{fp: fp, msg: s.msgSeq, seq: s.recentSeq}
-	if id != "" {
-		if s.callInfo == nil {
-			s.callInfo = make(map[string]callRecord)
-		}
-		s.callInfo[id] = rec
-	}
-	if s.lastCallByName == nil {
-		s.lastCallByName = make(map[string]callRecord)
-	}
-	s.lastCallByName[name] = rec
-
-	// Consecutive identical call detection.
-	if fp == s.lastPrint {
-		s.streak++
-	} else {
-		s.streak = 1
-		s.lastPrint = fp
-		s.lastName = name
-		s.lastResult = ""
-		s.livePoll = false
-	}
-
-	// Sliding window. The result half is filled in later, by observeResult.
-	s.recent = append(s.recent, recentCall{call: fp, seq: s.recentSeq})
-	s.recentSeq++
-	if len(s.recent) > recentWindowSize {
-		s.recent = s.recent[1:]
-	}
-
-	if limit := s.repeatLimit(); s.streak >= limit {
-		return true, fmt.Sprintf("identical tool call %q repeated %d times", name, s.streak)
-	}
-
-	// Cycle detection runs from observeResult instead: a cycle is only a cycle
-	// once the results are in, and at this point the call just observed has no
-	// result yet.
-	return false, ""
-}
-
-// repeatLimit is how many identical consecutive calls the current streak is
-// allowed before it counts as stuck. Waiting on a live command gets a much
-// larger budget than repeating a call against something static — see
-// maxRunningPollRepeats.
-func (s *stuckDetector) repeatLimit() int {
-	if s.livePoll {
-		return maxRunningPollRepeats
-	}
-	return maxRepeatToolCalls
-}
-
-// observeResult records a tool call's response. Polling tools repeat identical
-// calls by design — bash_wait on a running command sends the same handle
-// every time and gets fresh output back — so a response that differs from the
-// streak's previous response is progress, and resets the identical-call
-// streak. A response identical to the last one keeps the streak counting:
-// re-polling a finished command or re-reading an unchanged file is genuine
-// repetition. A stuck loop whose responses vary trivially (timestamps) escapes
-// this detector, but observeError and observeOutput still cover that shape.
-//
-// It also closes the repetition window entry for the call it answers and runs
-// cycle detection, which is why it reports a verdict: a cycle is a claim about
-// calls *and* their results, so it cannot be decided when the call is observed.
-func (s *stuckDetector) observeResult(id, name string, response map[string]any) (stuck bool, detail string) {
-	fp := resultFingerprint(name, response)
-	rec, known := s.callFor(id, name)
-	if known {
-		s.fillResult(rec.seq, fp)
-	}
-
-	// The streak only tracks one call at a time, so a result belonging to some
-	// other call — another handle in the same parallel batch, or another tool
-	// entirely — must not be compared against it.
-	if name == s.lastName && (!known || rec.fp == s.lastPrint) {
-		if s.lastResult != "" && fp != s.lastResult {
-			s.streak = 0
-		}
-		s.lastResult = fp
-		s.livePoll = isLiveBashPoll(name, response)
-	}
-
-	if cycle := s.detectCycle(); cycle != "" {
-		return true, fmt.Sprintf("repeating tool cycle detected: %s", cycle)
-	}
-	return false, ""
-}
-
-// resultFingerprint hashes a tool response for comparison against the previous
-// response to the same call.
-//
-// bash_wait includes elapsed/idle fields that change on every poll even when
-// the command produced no new output. Those fields are progress for the UI, not
-// progress from the command, so exclude them from loop detection.
-func resultFingerprint(name string, response map[string]any) string {
-	stable := response
-	if isBashPoll(name) {
-		stable = make(map[string]any, len(response))
-		for key, value := range response {
-			if key != "elapsed" && key != "idle" {
-				stable[key] = value
-			}
-		}
-	}
-	b, _ := json.Marshal(stable)
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])[:16]
-}
-
-// isLiveBashPoll reports whether response is a poll of a command that has not
-// finished yet.
-func isLiveBashPoll(name string, response map[string]any) bool {
-	if !isBashPoll(name) {
-		return false
-	}
-	running, _ := response["running"].(bool)
-	return running
-}
-
-// callFor resolves the call a response belongs to, by ID where the provider
-// supplies one and by tool name otherwise — the same fallback observeError
-// uses for ID-less calls.
-func (s *stuckDetector) callFor(id, name string) (callRecord, bool) {
-	if id != "" {
-		if rec, ok := s.callInfo[id]; ok {
-			return rec, true
-		}
-	}
-	rec, ok := s.lastCallByName[name]
-	return rec, ok
-}
-
-// fillResult attaches a result fingerprint to its call in the repetition
-// window. The entry is gone if the window has already slid past it, which is
-// not an error: a window that old cannot be part of a cycle being detected now.
-func (s *stuckDetector) fillResult(seq int, fp string) {
-	for i := range s.recent {
-		if s.recent[i].seq == seq {
-			s.recent[i].result = fp
-			return
-		}
-	}
-}
-
-// observeError records the outcome of a tool call and reports whether the loop
-// is stuck. Two streaks run in parallel, catching different loop shapes:
-//
-//  1. Args-aware (errFPStreak): the same call — same tool and same argument
-//     fingerprint — failing maxToolErrorStreak times. A model stuck re-issuing
-//     one call trips here no matter how many messages pass.
-//
-//  2. Name-only, cross-batch (errStreak): consecutive failures of the same
-//     tool name that come from calls in *different* model messages. A batch of
-//     distinct calls sent in one message (e.g. fetching pricing for ten
-//     models in a single turn) is one attempt, not ten, so it does not
-//     compound; the same tool failing once per message across ten messages is
-//     the flailing pattern and does.
-//
-// A success (isError == false) resets both streaks. id is the FunctionResponse
-// ID, used to look up which call — and therefore which message — this result
-// answers.
-func (s *stuckDetector) observeError(id, name string, isError bool) (stuck bool, detail string) {
-	// Correlate this response to the call it answers. By ID first: a matched
-	// record gives the call's fingerprint and message, and is consumed so the
-	// map stays bounded by outstanding (unanswered) calls. When the response
-	// carries no usable ID, fall back to the most recent call of that name —
-	// responses trail their calls in order, so this is the call being answered.
-	// Only the batch is trusted from the name fallback: without an ID we cannot
-	// pair a response to a specific call's arguments, so the args-aware streak
-	// must not see a fingerprint — a batch of distinct ID-less calls would all
-	// collapse onto the last call's fingerprint and false-abort.
-	fp := ""
-	batch := 0
-	if rec, ok := s.callInfo[id]; ok {
-		fp, batch = rec.fp, rec.msg
-		delete(s.callInfo, id)
-	} else if rec, ok := s.lastCallByName[name]; ok {
-		batch = rec.msg
-	}
-
-	if isError {
-		if fp != "" && fp == s.lastErrFP {
-			s.errFPStreak++
-		} else {
-			s.errFPStreak = 1
-			s.lastErrFP = fp
-		}
-		if s.errFPStreak >= maxToolErrorStreak {
-			return true, fmt.Sprintf("tool %q failed %d times in a row", name, s.errFPStreak)
-		}
-
-		// Name-only streak. Compound only when this failure answers a call
-		// from a different message than the previous one (or from an
-		// unknown message — treat unobserved calls as new attempts).
-		if name == s.lastErrTool {
-			if s.lastErrBatch == 0 || batch != s.lastErrBatch {
-				s.errStreak++
-				s.lastErrBatch = batch
-			}
-		} else {
-			s.errStreak = 1
-			s.lastErrTool = name
-			s.lastErrBatch = batch
-		}
-		if s.errStreak >= maxToolErrorStreak {
-			return true, fmt.Sprintf("tool %q failed %d times in a row", name, s.errStreak)
-		}
-		return false, ""
-	}
-
-	s.errFPStreak = 0
-	s.lastErrFP = ""
-	s.errStreak = 0
-	s.lastErrTool = ""
-	s.lastErrBatch = 0
-	return false, ""
-}
-
-// observeOutput records a chunk of the model's own output — reply text or
-// thinking — and reports whether the turn has collapsed into repetition.
-//
-// The detectors above watch tool calls, so a turn that makes no calls at all is
-// invisible to them. That is exactly the shape of a degenerate turn: one
-// sentence restated until the output cap is hit, with nothing else emitted.
-// This scans the tail of the stream for a repeating period instead.
-func (s *stuckDetector) observeOutput(text string) (stuck bool, detail string) {
-	if text == "" {
-		return false, ""
-	}
-	s.outBuf += text
-	if len(s.outBuf) > outputWindowBytes {
-		s.outBuf = s.outBuf[len(s.outBuf)-outputWindowBytes:]
-	}
-
-	s.outSince += len(text)
-	if s.outSince < outputCheckEvery {
-		return false, ""
-	}
-	s.outSince = 0
-
-	period := repeatPeriod(s.outBuf)
-	if period < minOutputPeriod || !isPeriodic(s.outBuf, period, maxOutputRepeats) {
-		return false, ""
-	}
-	if !hasVariety(s.outBuf[len(s.outBuf)-period:]) {
-		return false, ""
-	}
-	return true, fmt.Sprintf("model repeated a %d-character phrase %d times", period, maxOutputRepeats)
-}
-
-// repeatPeriod returns the distance between the tail of buf and the previous
-// occurrence of that same tail — the length of the phrase the model may be
-// cycling on — or 0 when the tail does not recur.
-func repeatPeriod(buf string) int {
-	if len(buf) < outputProbeBytes*2 {
-		return 0
-	}
-	probe := buf[len(buf)-outputProbeBytes:]
-	prev := strings.LastIndex(buf[:len(buf)-outputProbeBytes], probe)
-	if prev < 0 {
-		return 0
-	}
-	return len(buf) - outputProbeBytes - prev
-}
-
-// hasVariety reports whether unit contains enough distinct bytes to be a
-// phrase rather than filler.
-func hasVariety(unit string) bool {
-	var seen [256]bool
-	distinct := 0
-	for i := range len(unit) {
-		if seen[unit[i]] {
-			continue
-		}
-		seen[unit[i]] = true
-		distinct++
-		if distinct >= minPeriodVariety {
-			return true
-		}
-	}
-	return false
-}
-
-// isPeriodic reports whether the last period*repeats bytes of buf are one
-// period-long phrase repeated back to back. Comparing bytes is safe for UTF-8
-// here: a byte-exact repeat is a rune-exact repeat.
-func isPeriodic(buf string, period, repeats int) bool {
-	span := period * repeats
-	if period <= 0 || span > len(buf) {
-		return false
-	}
-	tail := buf[len(buf)-span:]
-	for i := period; i < len(tail); i++ {
-		if tail[i] != tail[i-period] {
-			return false
-		}
-	}
-	return true
-}
-
-// detectCycle checks the recent window for repeating subsequences.
-// Returns a description if found, empty string otherwise.
-//
-// A "cycle" requires that consecutive elements differ — a uniform window
-// like [a,a,a,a,a,a] is a streak, not a cycle, and the identical-call
-// detector above already handles that case at maxRepeatToolCalls.
-//
-// It also requires every repetition to have produced the same result as the
-// one before it. Distinct calls arranged in a repeating order are not on their
-// own evidence of anything: a model driving four background jobs polls them in
-// the same order every message, and a rotation of that fan-out is a perfect
-// length-3 cycle across message boundaries while every poll returns fresh
-// output. Without the result half, that shape aborts a working run in three
-// model messages — see session 260829-1537-6a139-71d65, which died eight
-// seconds after one of its four jobs finished and the fan-out fell to three.
-func (s *stuckDetector) detectCycle() string {
-	window := s.completedWindow()
-	n := len(window)
-	if n < 6 {
-		return ""
-	}
-	// Check cycle lengths 2 and 3.
-	for cycleLen := 2; cycleLen <= 3; cycleLen++ {
-		need := cycleLen * 3 // require 3 full repetitions
-		if n < need {
-			continue
-		}
-		tail := window[n-need:]
-		cycle := tail[:cycleLen]
-		// Require adjacent elements in the candidate cycle to differ —
-		// otherwise it's a uniform streak, not an alternating cycle.
-		cycleValid := true
-		for i := 1; i < cycleLen; i++ {
-			if cycle[i].call == cycle[i-1].call {
-				cycleValid = false
-				break
-			}
-		}
-		if !cycleValid {
-			continue
-		}
-		match := true
-		for i := cycleLen; i < need; i++ {
-			if !tail[i].repeats(cycle[i%cycleLen]) {
-				match = false
-				break
-			}
-		}
-		if match {
-			return fmt.Sprintf("length-%d cycle repeated %d times", cycleLen, need/cycleLen)
-		}
-	}
-	return ""
-}
-
-// completedWindow is the leading run of the window whose responses have all
-// arrived. A call still in flight has no result to compare, and calls issued in
-// one batch are all observed before any of them answers, so the pending entries
-// are skipped rather than treated as matching anything.
-func (s *stuckDetector) completedWindow() []recentCall {
-	for i := range s.recent {
-		if s.recent[i].result == "" {
-			return s.recent[:i]
-		}
-	}
-	return s.recent
-}
-
 // agentMsg wraps messages coming from the agent goroutine via a channel.
 type agentMsg interface{ agentMsg() }
 
@@ -663,6 +106,12 @@ type agentUsageMsg struct {
 // they are reading is not the whole reply.
 type agentWarningMsg struct{ text string }
 
+// agentInputMsg reports an input the run session started or took up after the
+// turn's own prompt: a steer that reached the model at its next step, or one
+// that found no next step and ran as an input of its own. The transcript shows
+// it as a user message followed by the reply it caused.
+type agentInputMsg struct{ text string }
+
 // agentSubEventMsg carries a streamed event from a running subagent to the TUI.
 type agentSubEventMsg struct {
 	agentID       string // which subagent
@@ -681,6 +130,7 @@ func (agentToolResultMsg) agentMsg() {}
 func (agentDoneMsg) agentMsg()       {}
 func (agentUsageMsg) agentMsg()      {}
 func (agentWarningMsg) agentMsg()    {}
+func (agentInputMsg) agentMsg()      {}
 func (agentSubEventMsg) agentMsg()   {}
 
 // addUsage folds one LLM response's usage block into a running per-turn total.
@@ -828,6 +278,7 @@ func waitForSubEvent(ch <-chan AgentSubEvent) tea.Cmd {
 // queued when the user pressed Esc would sit in pendingPrompts forever with an
 // idle UI and nothing left to start it.
 func (m *model) cancelAgent() tea.Cmd {
+	m.resolveApproval(permission.DenyOnce, "")
 	if m.agentCancel != nil {
 		m.agentCancel()
 		m.agentCancel = nil
@@ -846,7 +297,6 @@ func (m *model) cancelAgent() tea.Cmd {
 	// The turn is over, so a pending Esc confirmation no longer refers to
 	// anything. Leaving it armed would let one press interrupt the next turn.
 	m.escArmedUntil = time.Time{}
-	m.steering = false
 	m.statusModel.ActiveTool = ""
 	m.statusModel.ActiveTools = nil
 	m.chatModel.Streaming = ""
@@ -880,10 +330,14 @@ func (m *model) cancelAgent() tea.Cmd {
 	return cmd
 }
 
+func (m *model) newAgentCtx() (context.Context, context.CancelFunc) {
+	return context.WithCancel(m.ctx)
+}
+
 func (m *model) startAgentLoop(prompt string) tea.Cmd {
 	ch := make(chan agentMsg, 64)
 	m.agentCh = ch
-	agentCtx, agentCancel := context.WithCancel(m.ctx)
+	agentCtx, agentCancel := m.newAgentCtx()
 	m.agentCancel = agentCancel
 	go m.runAgentLoop(agentCtx, prompt, ch, m.agentRun())
 	return waitForAgent(m.agentCh)
@@ -908,6 +362,14 @@ type agentRunConfig struct {
 	agent     *agent.Agent
 	sessionID string
 	logger    *logger.Logger
+	// sess is the run session the turn is submitted to; nil when the model has
+	// no agent.
+	sess *agentrun.Session
+	// cp takes the pre-turn file checkpoint; nil when checkpoints are off.
+	cp *checkpointer
+	// synthetic marks a turn the TUI starts for a background subagent result:
+	// it is not a user turn, so it is neither checkpointed nor shown as input.
+	synthetic bool
 }
 
 func (m *model) agentRun() agentRunConfig {
@@ -915,6 +377,38 @@ func (m *model) agentRun() agentRunConfig {
 		agent:     m.cfg.Agent,
 		sessionID: m.cfg.SessionID,
 		logger:    m.cfg.Logger,
+		sess:      m.runSession(),
+		cp:        m.checkpointer(),
+	}
+}
+
+// runSession returns the run session for the current agent and session ID,
+// starting it on first use and again when either changed (/plan opens a new
+// session). The session owns retry, loop and overflow recovery, the step
+// budget and steering; the TUI renders its events. Call from the Update
+// goroutine only.
+func (m *model) runSession() *agentrun.Session {
+	if m.cfg.Agent == nil || m.cfg.SessionID == "" {
+		return nil
+	}
+	if m.runSess != nil && m.runSessAgent == m.cfg.Agent && m.runSessID == m.cfg.SessionID {
+		return m.runSess
+	}
+	m.stopRunSession()
+	sess, err := m.cfg.Run.NewSession(m.cfg.Agent, m.cfg.SessionID)
+	if err != nil {
+		m.cfg.Logger.Errorf("starting run session: %v", err)
+		return nil
+	}
+	m.runSess, m.runSessAgent, m.runSessID = sess, m.cfg.Agent, m.cfg.SessionID
+	return sess
+}
+
+// stopRunSession ends the run session, canceling anything it is running.
+func (m *model) stopRunSession() {
+	if m.runSess != nil {
+		m.runSess.Stop(agentrun.StopShutdown)
+		m.runSess = nil
 	}
 }
 
@@ -951,32 +445,55 @@ func (m *model) handleRetry() (tea.Model, tea.Cmd) {
 	return m.enqueuePrompt(m.lastPrompt, m.lastMentions)
 }
 
-// steerPrompt hands a submitted prompt to the running turn as a steer: it
-// cancels the turn's context so the model stops, and queues the text so the
-// canceled turn's own agentDoneMsg starts it as the next turn.
-//
-// Canceling without draining is the whole trick. cancelAgent (Esc) tears the
-// turn down from the UI side — it clears m.running and drains the channel, so
-// nothing that loop sends can land. Steering needs the opposite: the running
-// loop must stay the one that reports "done", because that report is what
-// starts the replacement through startNextPrompt. Draining here instead would
-// strand the replacement: it would have no signal left to start it.
+// steerPrompt hands a prompt typed during a turn to the run session as a steer:
+// it reaches the model at the turn's next step, and running tools are left to
+// finish. The transcript shows it when the model receives it (agentInputMsg).
+// A steer that finds no next step because the model was already answering runs
+// as the turn after.
 func (m *model) steerPrompt(text string, mentions []string) (tea.Model, tea.Cmd) {
-	// A full queue cannot take the replacement, so canceling would leave the
-	// user with a stopped turn and nowhere for the text to go. Refuse the
-	// steer and let the turn run on instead.
-	if len(m.pendingPrompts) >= maxPendingPrompts {
-		m.flash = "Prompt queue full"
+	sess := m.runSession()
+	if sess == nil {
+		// No session to steer: queue it behind the running turn instead.
+		return m.enqueuePrompt(text, mentions)
+	}
+	promptText := promptWithMentions(text, mentions)
+	if err := sess.Submit(agentrun.Input{Text: promptText}, agentrun.Steer); err != nil {
+		if errors.Is(err, agentrun.ErrQueueFull) {
+			m.flash = "Prompt queue full"
+		} else {
+			m.flash = "Could not steer: " + err.Error()
+		}
 		return m, nil
 	}
-	// Cancel only the turn context. m.agentCancel is left set so a later Esc
-	// still reaches this loop; handleAgentDone clears it when the turn ends.
-	if m.agentCancel != nil {
-		m.agentCancel()
-		m.agentCancel = nil
+	if m.cfg.Logger != nil {
+		m.cfg.Logger.UserMessage(promptText)
 	}
-	m.steering = true
-	return m.enqueuePrompt(text, mentions)
+	return m, nil
+}
+
+// promptWithMentions appends the referenced-file annotations for @mentions.
+func promptWithMentions(text string, mentions []string) string {
+	if len(mentions) == 0 {
+		return text
+	}
+	var refs strings.Builder
+	refs.WriteString(text)
+	refs.WriteString("\n")
+	for _, path := range mentions {
+		refs.WriteString("\n[Referenced file: ")
+		refs.WriteString(path)
+		refs.WriteString("]")
+	}
+	return refs.String()
+}
+
+// withoutMentions is the text the user typed, without the annotations
+// promptWithMentions added.
+func withoutMentions(prompt string) string {
+	if i := strings.Index(prompt, "\n\n[Referenced file: "); i >= 0 {
+		return prompt[:i]
+	}
+	return prompt
 }
 
 func (m *model) enqueuePrompt(text string, mentions []string) (tea.Model, tea.Cmd) {
@@ -997,7 +514,6 @@ func (m *model) startNextPrompt() (tea.Model, tea.Cmd) {
 	}
 	next := m.pendingPrompts[0]
 	m.pendingPrompts = m.pendingPrompts[1:]
-	m.steering = false
 	return m.submitQueuedPrompt(next)
 }
 
@@ -1017,18 +533,7 @@ func (m *model) submitPrompt(text string, mentions []string) (tea.Model, tea.Cmd
 // what /retry replays.
 func (m *model) submit(text string, mentions []string, automatic bool) (tea.Model, tea.Cmd) {
 	// Append referenced file annotations for @mentions.
-	promptText := text
-	if len(mentions) > 0 {
-		var refs strings.Builder
-		refs.WriteString(text)
-		refs.WriteString("\n")
-		for _, path := range mentions {
-			refs.WriteString("\n[Referenced file: ")
-			refs.WriteString(path)
-			refs.WriteString("]")
-		}
-		promptText = refs.String()
-	}
+	promptText := promptWithMentions(text, mentions)
 
 	if m.cfg.Logger != nil {
 		m.cfg.Logger.UserMessage(promptText)
@@ -1068,6 +573,12 @@ func (m *model) submit(text string, mentions []string, automatic bool) (tea.Mode
 		m.lastPrompt = text
 		m.lastMentions = append([]string(nil), mentions...)
 		m.lastPromptFailed = false
+	}
+
+	// After /undo the model's history still says the files were changed.
+	if m.pendingNote != "" {
+		promptText = m.pendingNote + "\n\n" + promptText
+		m.pendingNote = ""
 	}
 
 	return m, tea.Batch(m.startAgentLoop(promptText), matrixTickCmd())
@@ -1110,13 +621,17 @@ func (m *model) setSessionTitle(text string) string {
 	return title
 }
 
-// runAgentLoop runs the agent and sends events to the channel. The channel is
-// passed in rather than read from m.agentCh: the goroutine outlives the Update
-// call that started it, and a subsequent turn's handleAgentDone→startNextPrompt
-// chain replaces m.agentCh before this goroutine finishes unwinding (defer
-// close). Reading the shared field here would race with that write and, worse,
-// could close the next turn's channel. Capturing the channel by value makes
-// every send target the channel this turn actually owns.
+// runAgentLoop submits prompt to the run session and forwards the session's
+// events to the channel until the turn ends. The channel is passed in rather
+// than read from m.agentCh: the goroutine outlives the Update call that started
+// it, and a subsequent turn's handleAgentDone→startNextPrompt chain replaces
+// m.agentCh before this goroutine finishes unwinding (defer close). Reading the
+// shared field here would race with that write and, worse, could close the next
+// turn's channel. Capturing the channel by value makes every send target the
+// channel this turn actually owns.
+//
+// Retry, loop recovery, overflow compaction, truncation and the step budget are
+// the run session's; this only renders what it reports.
 func (m *model) runAgentLoop(ctx context.Context, prompt string, ch chan agentMsg, run agentRunConfig) {
 	defer close(ch)
 	defer func() {
@@ -1131,20 +646,13 @@ func (m *model) runAgentLoop(ctx context.Context, prompt string, ch chan agentMs
 	}()
 
 	// Guard against missing agent config (unit tests)
-	if run.agent == nil {
+	if run.agent == nil || run.sess == nil {
 		ch <- agentDoneMsg{err: fmt.Errorf("agent not configured")}
 		return
 	}
 
 	log := run.logger
-
-	// GroundingMetadata is repeated on every streamed chunk of the response it
-	// grounds, so the same search would otherwise print once per chunk. Key on
-	// the query set and emit each search exactly once per turn.
-	groundedSeen := map[string]bool{}
-
-	// Warn once per turn, however many events carry the finish reason.
-	truncated := false
+	sess := run.sess
 
 	// Start a top-level OTEL span for the entire agent run, inheriting the
 	// per-response context so Esc/Ctrl+C can interrupt it without quitting the TUI.
@@ -1155,287 +663,206 @@ func (m *model) runAgentLoop(ctx context.Context, prompt string, ch chan agentMs
 		otel.AttributeInt("prompt.length", len(prompt)),
 	)
 
-	// Surface every retry — the provider re-sending a request that died under
-	// it, or WithRetry replaying a run that produced nothing — as a warning in
-	// the transcript. Without this the pause reads as the model thinking, and
-	// a turn that fails after the budget is spent looks like it failed once.
-	ctx = retry.WithNotifier(ctx, func(a retry.Attempt) {
-		log.Info(a.String())
-		ch <- agentWarningMsg{text: a.String()}
-	})
+	// One file checkpoint per user turn, taken here so the walk of a large
+	// project never blocks the UI goroutine. A background result's turn is not a
+	// user turn. Notices (large files skipped, nested repos) ride the turn.
+	if !run.synthetic {
+		for _, n := range run.cp.take(ctx, prompt) {
+			ch <- agentWarningMsg{text: n}
+		}
+	}
 
-	// Every exit below reports through fail, so the "tell the user, then stop"
-	// pair can't drift apart. Logger methods are nil-safe (logger.Log guards a
-	// nil receiver), so no call site needs to check.
-	fail := func(err error) {
+	// Esc cancels now: stopping the session cancels the running input, its
+	// model call and its tools, and drops any queued steer.
+	events, detach := sess.Subscribe()
+	defer detach()
+	if err := sess.Submit(agentrun.Input{Text: prompt, Synthetic: run.synthetic}, agentrun.FollowUp); err != nil {
 		log.Error(err.Error())
 		ch <- agentDoneMsg{err: err}
+		return
 	}
+	// A turn dropped before it started emits no end event; gone says so.
+	gone := make(chan struct{})
+	defer context.AfterFunc(ctx, func() {
+		sess.Stop(agentrun.StopUser)
+		<-sess.Idle()
+		close(gone)
+	})()
 
-	// A stuck turn is recoverable: the model gets told what the detector saw and
-	// continues in the same session, so the work already done is not thrown
-	// away. The budget is small on purpose — repetition that survives being
-	// named is not going to be fixed by naming it again, and every attempt
-	// costs a full turn.
-	var turnUsage *genai.GenerateContentResponseUsageMetadata
-	// Started here rather than at the top of the function so the measurement
-	// covers the model work and not the setup around it; stuck recoveries are
-	// part of the turn the user waited on, so they stay inside the span.
-	turnStart := time.Now()
-	for attempt := 0; ; attempt++ {
-		usage, err := m.streamTurn(ctx, ch, prompt, run, groundedSeen, &truncated, log)
-		turnUsage = addUsage(turnUsage, usage)
+	st := &turnRender{
+		m: m, ch: ch, log: log, provider: m.cfg.ProviderName,
+		grounded: map[string]bool{}, started: time.Now(), first: !run.synthetic,
+	}
+	st.pump(sess, events, gone)
+}
 
-		var stuck *stuckError
-		if !errors.As(err, &stuck) {
-			if err == nil && turnUsage != nil {
-				ch <- agentUsageMsg{usage: turnUsage, elapsed: time.Since(turnStart)}
+// turnRender renders one turn's run session events.
+type turnRender struct {
+	m        *model
+	ch       chan agentMsg
+	log      *logger.Logger
+	provider string
+	// grounded keys the searches already shown: GroundingMetadata repeats on
+	// every streamed chunk of the response it grounds.
+	grounded map[string]bool
+	dedup    agent.StreamDedup
+	usage    *genai.GenerateContentResponseUsageMetadata
+	started  time.Time
+	// first is true until the turn's own input started: it is already in the
+	// transcript, so only inputs after it are announced.
+	first bool
+}
+
+// pump forwards events until the turn, with any steer it ran as a further
+// input, has ended.
+func (t *turnRender) pump(sess *agentrun.Session, events <-chan agentrun.Event, gone <-chan struct{}) {
+	for {
+		var ev agentrun.Event
+		select {
+		case e, ok := <-events:
+			if !ok {
+				t.finish(nil)
+				return
 			}
-			if err != nil {
-				fail(err)
-			}
+			ev = e
+		case <-gone:
+			t.ch <- agentDoneMsg{err: context.Canceled}
 			return
 		}
-
-		if attempt >= maxStuckRecoveries {
-			fail(fmt.Errorf("%w (gave up after %d recovery attempt(s))", err, attempt))
+		if done := t.handle(ev); done {
 			return
 		}
-
-		log.Info(fmt.Sprintf("agent loop stuck (%s); telling the model and resuming", stuck.Detail()))
-		ch <- agentWarningMsg{
-			text: fmt.Sprintf("Loop detected (%s) — telling the model and resuming (attempt %d of %d).",
-				stuck.Detail(), attempt+1, maxStuckRecoveries),
+		if ev.Kind != agentrun.KindTurnEnd {
+			continue
 		}
-		prompt = recoverStuckPrompt(stuck.Detail())
+		// A steer that found no next step runs as the next input; wait for
+		// it or for the session to settle.
+		idle := sess.Idle()
+		select {
+		case <-idle:
+			t.finish(nil)
+			return
+		case next, ok := <-events:
+			if !ok {
+				t.finish(nil)
+				return
+			}
+			if t.handle(next) {
+				return
+			}
+		case <-gone:
+			t.ch <- agentDoneMsg{err: context.Canceled}
+			return
+		}
+		// Back to the loop for the rest of that input.
 	}
 }
 
-// streamTurn runs one streaming turn and forwards its events. It returns a
-// *stuckError when the detectors call the turn dead, any other error when the
-// run failed outright, and nil on a clean finish.
-//
-// The stuck detector and the stream deduper are per-turn state and are rebuilt
-// here on every attempt: carrying the previous attempt's output window across a
-// recovery would re-trip the guard on text the model has already been told to
-// stop producing.
-func (m *model) streamTurn(
-	ctx context.Context,
-	ch chan agentMsg,
-	prompt string,
-	run agentRunConfig,
-	groundedSeen map[string]bool,
-	truncated *bool,
-	log *logger.Logger,
-) (*genai.GenerateContentResponseUsageMetadata, error) {
-	detector := &stuckDetector{}
-	var dedup agent.StreamDedup
-	var turnUsage *genai.GenerateContentResponseUsageMetadata
-
-	// Same retry wrapper the print and RPC front-ends use, so a run that dies
-	// before producing anything is replayed here too instead of ending the turn
-	// with an error on screen. Mid-turn failures are handled a layer down, in
-	// the provider, where a single request can be re-sent without replaying the
-	// tool calls that already ran.
-	for ev, err := range agent.WithRetryContext(ctx, agent.DefaultRetryConfig(), func() iter.Seq2[*session.Event, error] {
-		return run.agent.RunStreaming(ctx, run.sessionID, prompt)
-	}) {
-		if err != nil {
-			return turnUsage, err
-		}
-		if ev == nil {
-			continue
-		}
-		turnUsage = addUsage(turnUsage, ev.UsageMetadata)
-		// Gemini grounding and OpenAI's built-in web_search both run
-		// server-side: neither produces a FunctionCall part, so without this
-		// the search is invisible — the model just answers with fresh facts and
-		// no sign it searched. The only evidence is GroundingMetadata riding on
-		// the response, so surface it as a synthetic tool call/result pair,
-		// labeled for the provider that searched. Checked before the Content
-		// nil-guard, since the metadata hangs off the event, not the content.
-		m.emitGroundingEvents(ch, ev.GroundingMetadata, m.cfg.ProviderName, groundedSeen, log)
-
-		// A provider failure is a content-less event, so it has to be caught
-		// before the guard below drops it. See agent.EventError.
-		if evErr := agent.EventError(ev); evErr != nil {
-			return turnUsage, evErr
-		}
-
-		// A turn cut short at the output cap is otherwise indistinguishable
-		// from a complete one: the finish reason was mapped by every provider
-		// and then read by nobody, so a truncated reply just looked short.
-		if ev.FinishReason == genai.FinishReasonMaxTokens && !*truncated {
-			*truncated = true
-			ch <- agentWarningMsg{
-				text: "Response truncated: the model hit its output-token limit.",
-			}
-		}
-
-		if ev.Content == nil {
-			continue
-		}
-		dedup.BeginEvent(ev)
-		if abortErr := m.emitEventParts(ch, ev, &dedup, detector, log); abortErr != nil {
-			return turnUsage, abortErr
-		}
+// finish reports the end of the turn: the usage line, or the error.
+func (t *turnRender) finish(err error) {
+	if err != nil {
+		t.log.Error(err.Error())
+		t.ch <- agentDoneMsg{err: err}
+		return
 	}
-	return turnUsage, nil
+	if t.usage != nil {
+		t.ch <- agentUsageMsg{usage: t.usage, elapsed: time.Since(t.started)}
+	}
 }
 
-// emitEventParts forwards one event's parts to the TUI channel. It returns a
-// non-nil error when the stuck detector has seen enough repetition to call the
-// run dead, in which case the caller must stop iterating.
-func (m *model) emitEventParts(
-	ch chan agentMsg,
-	ev *session.Event,
-	dedup *agent.StreamDedup,
-	detector *stuckDetector,
-	log *logger.Logger,
-) error {
-	// Each event is one model message. Calls in the same event share a batch
-	// identity so the error detector treats a batch of distinct calls as one
-	// attempt rather than a streak (see observeError).
-	detector.beginEvent()
+// handle renders one event and reports whether the turn is over.
+func (t *turnRender) handle(ev agentrun.Event) bool {
+	if text, ok := agentrun.NoticeText(ev); ok {
+		t.log.Info(text)
+		t.ch <- agentWarningMsg{text: text}
+		return false
+	}
+	switch ev.Kind {
+	case agentrun.KindInput:
+		t.dedup = agent.StreamDedup{}
+		if ev.Synthetic {
+			return false
+		}
+		if t.first {
+			t.first = false
+			return false
+		}
+		t.ch <- agentInputMsg{text: withoutMentions(ev.Text)}
+	case agentrun.KindSteered:
+		t.ch <- agentInputMsg{text: withoutMentions(ev.Text)}
+	case agentrun.KindBoundary:
+		t.dedup = agent.StreamDedup{}
+	case agentrun.KindEvent:
+		t.event(ev.Session)
+	case agentrun.KindTurnEnd:
+		t.usage = addUsage(t.usage, ev.Usage)
+		switch ev.Outcome {
+		case agentrun.OutcomeError, agentrun.OutcomeLoop:
+			t.finish(ev.Err)
+			return true
+		case agentrun.OutcomeStopped:
+			t.ch <- agentDoneMsg{err: context.Canceled}
+			return true
+		}
+	}
+	return false
+}
+
+// event forwards one session event's parts to the TUI channel.
+func (t *turnRender) event(ev *session.Event) {
+	// Gemini grounding and OpenAI's built-in web_search both run
+	// server-side: neither produces a FunctionCall part, so without this
+	// the search is invisible — the model just answers with fresh facts and
+	// no sign it searched. The only evidence is GroundingMetadata riding on
+	// the response, so surface it as a synthetic tool call/result pair,
+	// labeled for the provider that searched. Checked before the Content
+	// nil-guard, since the metadata hangs off the event, not the content.
+	t.m.emitGroundingEvents(t.ch, ev.GroundingMetadata, t.provider, t.grounded, t.log)
+
+	if text := finishWarning(ev); text != "" {
+		t.ch <- agentWarningMsg{text: text}
+	}
+	if ev.Content == nil {
+		return
+	}
+	t.dedup.BeginEvent(ev)
 	for _, part := range ev.Content.Parts {
-		if err := m.emitEventPart(ch, ev, dedup, detector, log, part); err != nil {
-			return err
-		}
+		t.part(ev, part)
 	}
-	return nil
 }
 
-// emitEventPart forwards one part of an event. Returning nil ends this part and
-// moves on to the next, which is what the dedup skip below relies on.
-func (m *model) emitEventPart(
-	ch chan agentMsg,
-	ev *session.Event,
-	dedup *agent.StreamDedup,
-	detector *stuckDetector,
-	log *logger.Logger,
-	part *genai.Part,
-) error {
+// part forwards one part of an event.
+func (t *turnRender) part(ev *session.Event, part *genai.Part) {
 	if part.Text != "" {
-		skipped, err := m.emitPartText(ch, ev, dedup, detector, log, part.Text)
-		if err != nil {
-			return err
-		}
-		if skipped {
-			return nil // aggregate re-send; deltas already went out
+		if ev.Content.Role == "thinking" {
+			t.log.Thinking(ev.Author, part.Text)
+			t.ch <- agentThinkingMsg{text: part.Text}
+		} else if t.dedup.SkipText(ev) {
+			return // aggregate re-send; deltas already went out
+		} else {
+			t.log.LLMText(ev.Author, part.Text)
+			t.ch <- agentTextMsg{text: part.Text}
 		}
 	}
-
 	if fc := part.FunctionCall; fc != nil {
-		// Emit the tool call first so the user sees the offending call
-		// before the loop aborts. The stuck-detector threshold still
-		// fires after `maxRepeatToolCalls` observations, so the abort
-		// semantics are unchanged — only the message ordering moves.
-		log.ToolCall(ev.Author, fc.Name, fc.Args)
-		ch <- agentToolCallMsg{id: fc.ID, name: fc.Name, args: fc.Args}
-
-		if err := stuckErr(detector.observe(fc.ID, fc.Name, fc.Args)); err != nil {
-			return err
-		}
+		t.log.ToolCall(ev.Author, fc.Name, fc.Args)
+		t.ch <- agentToolCallMsg{id: fc.ID, name: fc.Name, args: fc.Args}
 	}
-
 	if fr := part.FunctionResponse; fr != nil {
-		return m.emitPartResponse(ch, ev, detector, log, fr)
+		respJSON, _ := json.Marshal(fr.Response)
+		t.log.ToolResult(ev.Author, fr.Name, string(respJSON))
+		t.ch <- agentToolResultMsg{id: fr.ID, name: fr.Name, content: string(respJSON)}
 	}
-	return nil
 }
 
-// emitPartText forwards one part's text, as thinking or as reply text. It
-// reports whether the text was the deduplicated aggregate re-send, in which
-// case the caller must skip the rest of the part rather than emit it twice.
-func (m *model) emitPartText(
-	ch chan agentMsg,
-	ev *session.Event,
-	dedup *agent.StreamDedup,
-	detector *stuckDetector,
-	log *logger.Logger,
-	text string,
-) (skipped bool, err error) {
-	if ev.Content.Role == "thinking" {
-		log.Thinking(ev.Author, text)
-		ch <- agentThinkingMsg{text: text}
-		return false, stuckErr(detector.observeOutput(text))
-	}
-
-	if dedup.SkipText(ev) {
-		return true, nil
-	}
-	log.LLMText(ev.Author, text)
-	ch <- agentTextMsg{text: text}
-	return false, stuckErr(detector.observeOutput(text))
-}
-
-// emitPartResponse forwards one tool result and feeds it to the stuck detector.
-func (m *model) emitPartResponse(
-	ch chan agentMsg,
-	ev *session.Event,
-	detector *stuckDetector,
-	log *logger.Logger,
-	fr *genai.FunctionResponse,
-) error {
-	respJSON, _ := json.Marshal(fr.Response)
-	log.ToolResult(ev.Author, fr.Name, string(respJSON))
-	ch <- agentToolResultMsg{id: fr.ID, name: fr.Name, content: string(respJSON)}
-
-	// A changed result on a repeated call is progress, not a loop
-	// (a poll returning fresh output) — let it reset the
-	// identical-call streak before the next call is observed. This is
-	// also where cycle detection runs, since a cycle is only decidable
-	// once the calls in the window have their results.
-	if err := stuckErr(detector.observeResult(fr.ID, fr.Name, fr.Response)); err != nil {
-		return err
-	}
-
-	// Track per-tool error streaks: ADK wraps tool errors as
-	// map[string]any{"error": ...}. Anything else (including a
-	// missing key) is treated as success and resets the streak.
-	_, isErr := fr.Response["error"]
-	return stuckErr(detector.observeError(fr.ID, fr.Name, isErr))
-}
-
-// stuckError is a loop abort the run can recover from. It is distinguished
-// from a fatal error so runAgentLoop can hand the detail back to the model and
-// let it try again, rather than ending the turn on the model's first bad
-// stretch. See recoverStuckPrompt.
-type stuckError struct{ detail string }
-
-func (e *stuckError) Error() string { return "agent loop aborted: " + e.detail }
-
-// Detail returns the human-readable reason the loop was called dead.
-func (e *stuckError) Detail() string { return e.detail }
-
-// stuckErr adapts a stuckDetector verdict into an error, so both detector call
-// sites read as a single guard instead of a repeated five-line block.
-func stuckErr(stuck bool, detail string) error {
-	if !stuck {
-		return nil
-	}
-	return &stuckError{detail: detail}
-}
-
-// recoverStuckPrompt is what the model is told after it gets stuck. It names
-// the specific failure the detector saw, because "try again" on its own tends
-// to produce the same output a second time — the model has no way to know what
-// tripped the guard unless it is told.
-func recoverStuckPrompt(detail string) string {
-	return fmt.Sprintf(
-		`Your previous turn was stopped automatically: %s.
-
-That is a loop, not progress, and repeating it will stop the turn again. Do not
-continue where you left off and do not restate what you already said.
-
-Change approach:
-- If you were repeating text, say the point once and move on.
-- If you were repeating a tool call, the call is not going to start working —
-  use a different tool, different arguments, or reason from what you already have.
-- If you are genuinely blocked, say so plainly and stop, rather than filling
-  the turn.
-
-Continue the original task from here.`, detail)
+// handleAgentInput shows an input the run session took up mid-turn.
+func (m *model) handleAgentInput(msg agentInputMsg) (tea.Model, tea.Cmd) {
+	m.chatModel.Messages = append(m.chatModel.Messages, message{role: "user", content: msg.text})
+	m.chatModel.Messages = append(m.chatModel.Messages, message{role: "assistant", content: ""})
+	m.chatModel.Streaming = ""
+	m.chatModel.Thinking = ""
+	m.chatModel.Scroll = 0
+	return m, waitForAgent(m.agentCh)
 }
 
 // handleAgentThinking processes an agentThinkingMsg.
@@ -1703,6 +1130,11 @@ func truncatePrompt(prompt string) string {
 // handleAgentToolResult processes an agentToolResultMsg.
 func (m *model) handleAgentToolResult(msg agentToolResultMsg) (tea.Model, tea.Cmd) {
 	m.invalidatePlanPhases()
+	if msg.name == tools.TodoToolName {
+		if items, ok := todosFromResult(msg.content); ok {
+			m.todos = items
+		}
+	}
 	if m.face != nil {
 		m.face.SetMood(MoodProcessing)
 	}
@@ -2014,6 +1446,7 @@ func (m *model) handleAgentSubEvent(msg agentSubEventMsg) (tea.Model, tea.Cmd) {
 
 // handleAgentDone processes an agentDoneMsg.
 func (m *model) handleAgentDone(msg agentDoneMsg) (tea.Model, tea.Cmd) {
+	m.resolveApproval(permission.DenyOnce, "")
 	m.invalidatePlanPhases()
 	m.running = false
 	// The turn ended on its own. A first Esc pressed just before it finished must
@@ -2026,16 +1459,6 @@ func (m *model) handleAgentDone(msg agentDoneMsg) (tea.Model, tea.Cmd) {
 	if msg.err == nil && m.mode == "plan" && m.planWorktree != nil {
 		if err := m.finishPlanWorktree(); err != nil {
 			msg.err = fmt.Errorf("finalize PDD worktree: %w", err)
-		}
-	}
-	if msg.err != nil {
-		// A steer cancels the turn, and cancellation can only report
-		// context.Canceled. That is the steered turn ending as intended, not a
-		// failure: printing it as an error would put "Error: context canceled"
-		// above the replacement's answer, and the retry offer would invite the
-		// user to re-run the prompt they just replaced.
-		if m.steering && errors.Is(msg.err, context.Canceled) {
-			msg.err = nil
 		}
 	}
 	if msg.err != nil {
@@ -2151,4 +1574,34 @@ func (m *model) enqueueHook(fn func()) {
 	default:
 		m.cfg.Logger.Errorf("lifecycle hook dropped: queue full (%d pending)", hookQueueDepth)
 	}
+}
+
+// finishWarning explains a final event whose finish reason is not a normal
+// stop: a refusal, a paused turn, a schema failure or an unrecognized stop
+// reason. Partial events and ordinary stops return "". The output-token cap
+// has its own warning in the caller.
+func finishWarning(ev *session.Event) string {
+	if ev == nil || ev.Partial {
+		return ""
+	}
+	raw, _ := ev.CustomMetadata[provider.MetaStopReason].(string)
+	details, _ := ev.CustomMetadata[provider.MetaStopDetails].(string)
+	var text string
+	switch ev.FinishReason {
+	case genai.FinishReasonContinuation:
+		text = "The model paused the turn (pause_turn) before finishing; ask it to continue."
+	case genai.FinishReasonMalformedResponse:
+		text = "The model's output did not satisfy the required schema (" + raw + ")."
+	case genai.FinishReasonOther:
+		if raw == "" {
+			return ""
+		}
+		text = "The model stopped with an unrecognized reason: " + raw + "."
+	default:
+		return ""
+	}
+	if details != "" {
+		text += " " + details
+	}
+	return text
 }

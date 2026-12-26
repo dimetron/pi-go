@@ -32,6 +32,7 @@ var Exclusions = []eval.Exclusion{
 	{Tool: "kagent_*", Reason: "needs a running kagent controller (external service); registered only in the kagent harness, never in an eval session"},
 	{Tool: "palace-*", Reason: "needs a populated memory palace (embedding model + drawers); not registered in a fresh HOME"},
 	{Tool: "google_search", Reason: "Gemini provider built-in, not a pi tool; only present when the eval model is a Gemini model"},
+	{Tool: "todo", Reason: "pure planning state: it touches nothing outside its own result, so a graded scenario would measure the model's habits rather than the tool; covered by unit tests in internal/tools and internal/tui"},
 	{Tool: "web_search", Reason: "reaches the network: needs a running Ollama daemon or OLLAMA_API_KEY, and spends the account's monthly search quota"},
 }
 

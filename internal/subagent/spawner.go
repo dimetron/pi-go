@@ -354,7 +354,7 @@ func (p *Process) emitChildLine(line string, result *strings.Builder) {
 	case "message_start":
 		p.sendEvent(Event{Type: "message_start", SessionID: ev.SessionID})
 	case "message_end":
-		p.sendEvent(Event{Type: "message_end"})
+		p.sendEvent(Event{Type: "message_end", Usage: ev.Usage})
 	default:
 		p.sendEvent(Event{Type: ev.Type, Content: ev.Delta + ev.Content})
 	}
@@ -398,4 +398,5 @@ type jsonEvent struct {
 	ToolName  string `json:"tool_name,omitempty"`
 	ToolInput any    `json:"tool_input,omitempty"`
 	SessionID string `json:"session_id,omitempty"`
+	Usage     *Usage `json:"usage,omitempty"` // message_end only
 }

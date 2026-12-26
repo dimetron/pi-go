@@ -10,6 +10,7 @@ import (
 	llmmodel "google.golang.org/adk/v2/model"
 
 	"github.com/dimetron/pi-go/internal/agent"
+	agentrun "github.com/dimetron/pi-go/internal/run"
 )
 
 // driveRunLoopWithWarnings is driveRunLoop plus the warning stream, which is
@@ -62,8 +63,8 @@ func TestRunAgentLoop_RecoversFromRepeatedOutput(t *testing.T) {
 		defer mu.Unlock()
 		turn++
 		if turn == 1 {
-			// Enough copies to trip maxOutputRepeats on the first turn.
-			return textResp(strings.Repeat(phrase, maxOutputRepeats+4)), nil
+			// Enough copies to trip agentrun.MaxOutputRepeats on the first turn.
+			return textResp(strings.Repeat(phrase, agentrun.MaxOutputRepeats+4)), nil
 		}
 		return textResp("Understood - stopping the repetition. The answer is 42."), nil
 	}}
@@ -103,7 +104,7 @@ func TestRunAgentLoop_GivesUpAfterRecoveryBudget(t *testing.T) {
 		mu.Lock()
 		turns++
 		mu.Unlock()
-		return textResp(strings.Repeat(phrase, maxOutputRepeats+4)), nil
+		return textResp(strings.Repeat(phrase, agentrun.MaxOutputRepeats+4)), nil
 	}}
 
 	a, sid := newRunTestAgent(t, llm)
@@ -120,9 +121,9 @@ func TestRunAgentLoop_GivesUpAfterRecoveryBudget(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if want := 1 + maxStuckRecoveries; turns != want {
+	if want := 1 + agentrun.MaxStuckRecoveries; turns != want {
 		t.Fatalf("model was asked %d times, want exactly %d (1 attempt + %d recoveries)",
-			turns, want, maxStuckRecoveries)
+			turns, want, agentrun.MaxStuckRecoveries)
 	}
 }
 

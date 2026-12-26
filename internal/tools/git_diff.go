@@ -30,6 +30,8 @@ type GitFileDiffOutput struct {
 	Binary bool `json:"binary,omitempty"`
 	// True if diff output was truncated.
 	Truncated bool `json:"truncated,omitempty"`
+	// FullOutputPath holds the whole diff when Diff was cut short.
+	FullOutputPath string `json:"full_output_path,omitempty"`
 }
 
 func newGitFileDiffTool(sb *Sandbox) (tool.Tool, error) {
@@ -87,6 +89,7 @@ func gitFileDiffHandler(sb *Sandbox, ctx agent.Context, input GitFileDiffInput) 
 	truncated := truncateOutput(diff)
 	if len(truncated) < len(diff) {
 		out.Truncated = true
+		out.FullOutputPath = Spill(ctx, diff)
 	}
 	out.Diff = truncated
 

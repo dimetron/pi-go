@@ -41,12 +41,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"iter"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"sync"
+	"time"
 
 	adkmodel "google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/session"
@@ -55,6 +55,7 @@ import (
 	"github.com/dimetron/pi-go/internal/agent"
 	"github.com/dimetron/pi-go/internal/logger"
 	"github.com/dimetron/pi-go/internal/provider"
+	"github.com/dimetron/pi-go/internal/run"
 )
 
 // Config holds the stdio RPC server configuration.
@@ -65,6 +66,13 @@ type Config struct {
 	Out       io.Writer
 	Log       *logger.Logger
 	Model     string
+
+	// Session is the run session the prompts go through. Nil makes the server
+	// build one over Agent with no Hub, which has retry, loop recovery and
+	// overflow handling but no step budget or steering; production passes a
+	// session built from appinit.RunDeps. A session passed in is the caller's
+	// to stop.
+	Session *run.Session
 
 	// ModelSwitcher builds a replacement LLM for a model name, returning the
 	// resolved model and provider. When nil, set_model is rejected rather
@@ -87,6 +95,11 @@ type Server struct {
 	log           *logger.Logger
 	modelSwitcher func(ctx context.Context, modelName, providerHint string) (adkmodel.LLM, string, string, error)
 
+	sess    *run.Session
+	ownSess bool
+	startMu sync.Mutex
+	stopFn  func()
+
 	// model and provider are guarded by mu: set_model mutates them from the
 	// read loop while a turn goroutine may be reading them via state().
 	model    string
@@ -97,11 +110,24 @@ type Server struct {
 	writeMu sync.Mutex
 
 	mu sync.Mutex
-	// cancel aborts the in-flight turn; nil when no turn is running.
-	cancel context.CancelFunc
+	// submitted and ended count prompts handed to the session and turns it
+	// finished; the difference is what is running or queued.
+	submitted, started, ended int
+	// steeringMode and followUpMode are the pi queue modes: "all" or
+	// "one-at-a-time". In one-at-a-time steering only one steer is with the
+	// session at a time; the rest wait in steerQ.
+	steeringMode, followUpMode string
+	steerQ                     []string
+	steerInFlight              bool
 	// toolSeq names tool calls the model did not assign an ID to.
 	toolSeq int
 }
+
+// Queue modes of the set_steering_mode and set_follow_up_mode commands.
+const (
+	modeAll        = "all"
+	modeOneAtATime = "one-at-a-time"
+)
 
 // NewServer creates a stdio RPC server.
 func NewServer(cfg Config) *Server {
@@ -113,6 +139,10 @@ func NewServer(cfg Config) *Server {
 		log:           cfg.Log,
 		model:         cfg.Model,
 		modelSwitcher: cfg.ModelSwitcher,
+		sess:          cfg.Session,
+
+		steeringMode: modeOneAtATime,
+		followUpMode: modeOneAtATime,
 	}
 }
 
@@ -155,16 +185,41 @@ const maxCommandBytes = 32 << 20
 // would spin forever. Framing is newline-delimited by definition here, which
 // makes each line independently recoverable.
 func (s *Server) Run(ctx context.Context) error {
+	defer s.close()
+
 	sc := bufio.NewScanner(s.in)
 	sc.Buffer(make([]byte, 0, 64<<10), maxCommandBytes)
 
-	for sc.Scan() {
+	// The scan runs on its own goroutine so a canceled ctx (SIGTERM, SIGHUP)
+	// ends Run even while stdin is idle; the goroutine is left behind blocked
+	// on stdin, which the process exit reaps.
+	lines := make(chan []byte)
+	var scanErr error
+	go func() {
+		defer close(lines)
+		for sc.Scan() {
+			b := append([]byte(nil), sc.Bytes()...)
+			select {
+			case lines <- b:
+			case <-ctx.Done():
+				return
+			}
+		}
+		scanErr = sc.Err()
+	}()
+
+	for {
+		var raw []byte
 		select {
 		case <-ctx.Done():
 			return nil
-		default:
+		case b, ok := <-lines:
+			if !ok {
+				goto eof
+			}
+			raw = b
 		}
-		line := bytes.TrimSpace(sc.Bytes())
+		line := bytes.TrimSpace(raw)
 		if len(line) == 0 {
 			continue
 		}
@@ -177,43 +232,122 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 		s.dispatch(ctx, cmd)
 	}
-	if err := sc.Err(); err != nil && !errors.Is(err, io.EOF) {
+eof:
+	if err := scanErr; err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("reading commands: %w", err)
 	}
+	// stdin closed: let the prompts already accepted finish, so a client that
+	// writes its commands and closes the pipe still gets its answers.
+	s.startMu.Lock()
+	started := s.stopFn != nil
+	s.startMu.Unlock()
+	if started {
+		select {
+		case <-s.sess.Idle():
+		case <-ctx.Done():
+			s.sess.Stop(run.StopUser)
+		}
+		s.awaitSettled()
+	}
 	return nil
+}
+
+// ensureSession makes sure the server has a run session and renders its events,
+// building both on first use: a server that is never given a prompt needs
+// neither.
+func (s *Server) ensureSession() error {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	if s.stopFn != nil {
+		return nil
+	}
+	if s.sess == nil {
+		sess, err := run.New(run.Config{Agent: s.agent, SessionID: s.sessionID})
+		if err != nil {
+			return fmt.Errorf("starting run session: %w", err)
+		}
+		s.sess, s.ownSess = sess, true
+	}
+	events, detach := s.sess.Subscribe()
+	pumped := make(chan struct{})
+	go func() {
+		defer close(pumped)
+		s.pump(events)
+	}()
+	s.stopFn = func() {
+		if s.ownSess {
+			// Ending the session delivers what is queued, then closes the
+			// stream, so the last events still reach the wire.
+			s.sess.Stop(run.StopShutdown)
+		} else {
+			detach()
+		}
+		<-pumped
+		detach()
+	}
+	return nil
+}
+
+// awaitSettled waits, briefly, until the pump has put the settle of every
+// finished turn on the wire: the session goes idle before its last events have
+// been delivered to the subscriber.
+func (s *Server) awaitSettled() {
+	for range 1000 {
+		s.mu.Lock()
+		done := s.ended >= s.submitted
+		s.mu.Unlock()
+		if done {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// close detaches from the session, waits for what was emitted to reach the
+// wire, and stops a session the server built itself.
+func (s *Server) close() {
+	s.startMu.Lock()
+	stop := s.stopFn
+	s.startMu.Unlock()
+	if stop != nil {
+		stop()
+	}
 }
 
 // dispatch answers one command. Everything except prompt is fast enough to
 // handle inline; prompt runs on its own goroutine so abort stays responsive.
 func (s *Server) dispatch(ctx context.Context, cmd command) {
 	switch cmd.Type {
-	case "prompt":
+	case "prompt", "follow_up":
 		if cmd.Message == "" {
 			s.reply(response{ID: cmd.ID, Command: cmd.Type, Error: "message is required"})
 			return
 		}
 		s.reply(response{ID: cmd.ID, Command: cmd.Type, Success: true})
-		go s.runTurn(ctx, cmd.Message)
+		s.submitPrompt(cmd.Message, run.FollowUp)
+
+	case "steer":
+		if cmd.Message == "" {
+			s.reply(response{ID: cmd.ID, Command: cmd.Type, Error: "message is required"})
+			return
+		}
+		s.reply(response{ID: cmd.ID, Command: cmd.Type, Success: true})
+		s.steer(cmd.Message)
 
 	case "abort":
-		s.mu.Lock()
-		cancel := s.cancel
-		s.mu.Unlock()
-		// Acknowledge before canceling. The turn goroutine emits agent_end and
-		// agent_settled as soon as its context is canceled, so replying
+		// Acknowledge before stopping. The pump emits agent_end and
+		// agent_settled as soon as the stopped turn reports, so replying
 		// afterwards races it: the response could land after agent_settled and
 		// a client that resolves the turn on agent_settled would then see a
 		// stray reply, and the turn's event stream would no longer end with
 		// its terminator. emit serializes writers, so once reply has returned
-		// the response is on the wire ahead of anything this cancel triggers.
+		// the response is on the wire ahead of anything the stop triggers.
 		// A turn that finishes on its own in this same instant can still
 		// settle first, but that is an abort of a turn that was already over
 		// -- the same shape as an abort with nothing running -- so the reply
 		// trailing its terminator is correct there.
 		s.reply(response{ID: cmd.ID, Command: cmd.Type, Success: true})
-		if cancel != nil {
-			cancel()
-		}
+		s.abort()
 
 	case "get_state":
 		s.reply(response{ID: cmd.ID, Command: cmd.Type, Success: true, Data: s.state()})
@@ -241,7 +375,16 @@ func (s *Server) dispatch(ctx context.Context, cmd command) {
 		}
 		s.reply(response{ID: cmd.ID, Command: cmd.Type, Success: true, Data: s.state()})
 
-	case "set_thinking_level", "set_follow_up_mode", "set_steering_mode",
+	case "set_steering_mode", "set_follow_up_mode":
+		if cmd.Mode != modeAll && cmd.Mode != modeOneAtATime {
+			s.reply(response{ID: cmd.ID, Command: cmd.Type,
+				Error: fmt.Sprintf("mode must be %q or %q", modeAll, modeOneAtATime)})
+			return
+		}
+		s.setQueueMode(cmd.Type == "set_steering_mode", cmd.Mode)
+		s.reply(response{ID: cmd.ID, Command: cmd.Type, Success: true, Data: s.state()})
+
+	case "set_thinking_level",
 		"set_auto_compaction", "set_session_name", "switch_session", "compact":
 		// Accepted so the adapter's slash commands do not error. These map to
 		// pi features pi-go either handles internally or does not expose yet.
@@ -257,56 +400,203 @@ func (s *Server) dispatch(ctx context.Context, cmd command) {
 	}
 }
 
-// runTurn executes one prompt, streaming pi-shaped events. It always emits
-// agent_settled, which is the only signal pi-acp accepts to resolve the turn.
-func (s *Server) runTurn(ctx context.Context, message string) {
-	turnCtx, cancel := context.WithCancel(ctx)
-	s.mu.Lock()
-	s.cancel = cancel
-	s.mu.Unlock()
-
-	defer func() {
-		cancel()
-		s.mu.Lock()
-		s.cancel = nil
-		s.mu.Unlock()
-		s.emit(map[string]any{"type": "agent_end"})
-		s.emit(map[string]any{"type": "agent_settled"})
-	}()
-
-	if s.log != nil {
-		s.log.UserMessage(message)
+// submitPrompt hands a prompt to the run session. A prompt that arrives while
+// a turn runs is queued behind it and gets its own agent_start .. agent_settled.
+// When the session refuses it the turn is closed at once: pi-acp resolves the
+// ACP request on agent_settled, so a refused prompt must still settle.
+func (s *Server) submitPrompt(message string, d run.Delivery) {
+	if err := s.ensureSession(); err != nil {
+		s.emit(map[string]any{"type": "agent_start"})
+		s.emitError(err)
+		s.settle()
+		return
 	}
-	s.emit(map[string]any{"type": "agent_start"})
+	s.mu.Lock()
+	s.submitted++
+	s.mu.Unlock()
+	if err := s.sess.Submit(run.Input{Text: message}, d); err != nil {
+		s.mu.Lock()
+		s.submitted--
+		s.mu.Unlock()
+		s.emit(map[string]any{"type": "agent_start"})
+		s.emitError(err)
+		s.settle()
+	}
+}
 
-	// SSE delivers the reply as deltas and then once more as an aggregate;
-	// without this every text_delta is emitted twice.
+// settle ends one turn on the wire.
+func (s *Server) settle() {
+	s.emit(map[string]any{"type": "agent_end"})
+	s.emit(map[string]any{"type": "agent_settled"})
+}
+
+// steer sends text to the running turn, to reach the model at its next step
+// without canceling running tools. With no turn running it starts one. In
+// one-at-a-time mode only one steer is with the session at a time.
+func (s *Server) steer(text string) {
+	if err := s.ensureSession(); err != nil {
+		s.emitError(err)
+		return
+	}
+	s.mu.Lock()
+	if s.steeringMode == modeOneAtATime && s.steerInFlight {
+		s.steerQ = append(s.steerQ, text)
+		s.mu.Unlock()
+		return
+	}
+	s.steerInFlight = s.steeringMode == modeOneAtATime
+	idle := s.submitted == s.ended
+	if idle {
+		s.submitted++
+		s.steerInFlight = false
+	}
+	s.mu.Unlock()
+	if err := s.sess.Submit(run.Input{Text: text}, run.Steer); err != nil {
+		s.mu.Lock()
+		s.steerInFlight = false
+		if idle {
+			s.submitted--
+		}
+		s.mu.Unlock()
+		s.emitError(err)
+	}
+}
+
+// nextSteer submits the next held steer once the previous one reached the model.
+func (s *Server) nextSteer() {
+	s.mu.Lock()
+	s.steerInFlight = false
+	if len(s.steerQ) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	text := s.steerQ[0]
+	s.steerQ = s.steerQ[1:]
+	s.steerInFlight = true
+	s.mu.Unlock()
+	if err := s.sess.Submit(run.Input{Text: text}, run.Steer); err != nil {
+		s.mu.Lock()
+		s.steerInFlight = false
+		s.mu.Unlock()
+		s.emitError(err)
+	}
+}
+
+// flushSteers sends the held steers as follow-ups once the turn ended: they
+// found no next step to reach.
+func (s *Server) flushSteers() {
+	s.mu.Lock()
+	q := s.steerQ
+	s.steerQ = nil
+	s.steerInFlight = false
+	s.mu.Unlock()
+	for _, text := range q {
+		s.submitPrompt(text, run.FollowUp)
+	}
+}
+
+// abort stops the running turn. The session drops queued prompts with it, so
+// the ones that will never start are settled here once the running turn has
+// reported (see pump).
+func (s *Server) abort() {
+	s.mu.Lock()
+	s.steerQ, s.steerInFlight = nil, false
+	counted := s.started > s.ended
+	s.mu.Unlock()
+	if s.ensureSession() != nil {
+		return
+	}
+	// The pump counts a turn when it consumes the turn's first event, which can
+	// come after the turn is already running: the session's own answer says
+	// whether there is a turn whose settle the pump will still emit. Settling it
+	// here as "dropped" would put its agent_settled before its agent_start.
+	running := s.sess.Stop(run.StopUser) || counted
+	if !running {
+		s.settleDropped()
+	}
+}
+
+// settleDropped settles every prompt the session dropped on Stop.
+func (s *Server) settleDropped() {
+	s.mu.Lock()
+	n := s.submitted - s.ended
+	s.ended = s.submitted
+	s.mu.Unlock()
+	for range n {
+		s.settle()
+	}
+}
+
+func (s *Server) setQueueMode(steering bool, mode string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if steering {
+		s.steeringMode = mode
+	} else {
+		s.followUpMode = mode
+	}
+}
+
+// pump renders the run session's events as pi events until the stream closes.
+// It always settles a turn: pi-acp resolves the prompt on agent_settled and on
+// nothing else.
+func (s *Server) pump(events <-chan run.Event) {
 	var dedup agent.StreamDedup
-
-	for ev, err := range agent.WithRetry(agent.DefaultRetryConfig(), func() iter.Seq2[*session.Event, error] {
-		return s.agent.RunStreaming(turnCtx, s.sessionID, message)
-	}) {
-		if err != nil {
-			if turnCtx.Err() != nil {
-				return
+	for ev := range events {
+		if text, ok := run.NoticeText(ev); ok {
+			if s.log != nil {
+				s.log.Info(text)
 			}
-			s.emitError(err)
-			return
-		}
-		if ev == nil {
+			s.emitDelta("text_delta", "\n\n"+text+"\n")
 			continue
 		}
-		if evErr := agent.EventError(ev); evErr != nil {
-			s.emitError(evErr)
-			return
-		}
-		if ev.Content == nil {
-			continue
-		}
-
-		dedup.BeginEvent(ev)
-		for _, part := range ev.Content.Parts {
-			s.emitPart(ev, part, &dedup)
+		switch ev.Kind {
+		case run.KindInput:
+			dedup = agent.StreamDedup{}
+			if ev.Synthetic {
+				continue
+			}
+			if s.log != nil {
+				s.log.UserMessage(ev.Text)
+			}
+			s.mu.Lock()
+			s.started++
+			// A steer the session ran as its own input was never counted.
+			s.submitted = max(s.submitted, s.started)
+			s.mu.Unlock()
+			s.emit(map[string]any{"type": "agent_start"})
+		case run.KindBoundary:
+			dedup = agent.StreamDedup{}
+		case run.KindSteered:
+			s.nextSteer()
+		case run.KindEvent:
+			if ev.Session.Content == nil {
+				continue
+			}
+			dedup.BeginEvent(ev.Session)
+			for _, part := range ev.Session.Content.Parts {
+				s.emitPart(ev.Session, part, &dedup)
+			}
+		case run.KindTurnEnd:
+			// abort may already have settled this turn as dropped (it cannot
+			// tell a stopped turn that has not started from one that has).
+			s.mu.Lock()
+			settled := s.ended >= s.submitted
+			if !settled {
+				s.ended++
+			}
+			s.mu.Unlock()
+			if settled {
+				continue
+			}
+			if ev.Err != nil {
+				s.emitError(ev.Err)
+			}
+			s.settle()
+			s.flushSteers()
+			if ev.Outcome == run.OutcomeStopped {
+				s.settleDropped()
+			}
 		}
 	}
 }
@@ -420,7 +710,7 @@ func (s *Server) setModel(ctx context.Context, modelName, providerHint string) e
 	// streaming turn would swap the model mid-response. The TUI refuses for
 	// the same reason.
 	s.mu.Lock()
-	running := s.cancel != nil
+	running := s.submitted > s.ended
 	s.mu.Unlock()
 	if running {
 		return errors.New("cannot switch model while a turn is running")
@@ -450,12 +740,17 @@ func (s *Server) setModel(ctx context.Context, modelName, providerHint string) e
 func (s *Server) state() map[string]any {
 	s.mu.Lock()
 	model, providerName := s.model, s.provider
+	steering, followUp := s.steeringMode, s.followUpMode
+	streaming := s.submitted > s.ended
 	s.mu.Unlock()
 
 	st := map[string]any{
 		"sessionId":     s.sessionID,
 		"model":         model,
 		"provider":      providerName,
+		"steeringMode":  steering,
+		"followUpMode":  followUp,
+		"isStreaming":   streaming,
 		"totalMessages": 0,
 		"cost":          0,
 		"tokens": map[string]any{

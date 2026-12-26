@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/signal"
 	"path/filepath"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -37,7 +36,7 @@ process receives SIGINT.`,
 }
 
 func runACPServer(cmd *cobra.Command, _ []string) error {
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
+	ctx, stop := notifyShutdown(cmd.Context())
 	defer stop()
 
 	// Create error log file for acp-server failures in $HOME/.pi-go/sessions/.

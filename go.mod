@@ -17,6 +17,7 @@ require (
 	github.com/coder/acp-go-sdk v0.13.5
 	github.com/creack/pty v1.1.24
 	github.com/go-logr/logr v1.4.4
+	github.com/gofrs/flock v0.13.2
 	github.com/google/go-cmp v0.7.0
 	github.com/google/jsonschema-go v0.4.4
 	github.com/google/uuid v1.6.0
@@ -115,7 +116,6 @@ require (
 	github.com/go-openapi/swag/yamlutils v0.31.0 // indirect
 	github.com/go-openapi/validate v1.0.6 // indirect
 	github.com/go-viper/mapstructure/v2 v2.6.0 // indirect
-	github.com/gofrs/flock v0.13.2 // indirect
 	github.com/gomlx/compute v0.1.45 // indirect
 	github.com/gomlx/compute-cuda v0.1.10 // indirect
 	github.com/gomlx/compute-onnx v0.1.46 // indirect

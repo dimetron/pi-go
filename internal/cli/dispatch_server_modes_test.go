@@ -88,7 +88,7 @@ func TestDispatchModeSocketServesTheConfiguredPath(t *testing.T) {
 	go func() {
 		defer close(done)
 		_ = captureStderr(t, func() {
-			err = dispatchMode(ctx, "socket", "", nil, "sid", nil, "test-model", config.Config{}, nil, "")
+			err = dispatchMode(ctx, "socket", "", nil, "sid", nil, "test-model", config.Config{}, nil, "", nil)
 		})
 	}()
 
@@ -106,7 +106,7 @@ func TestDispatchModeSocketServesTheConfiguredPath(t *testing.T) {
 		t.Fatal("socket server did not shut down on context cancellation")
 	}
 	if err != nil {
-		t.Errorf("dispatchMode(socket) = %v, want nil on shutdown", err)
+		t.Errorf("dispatchMode(socket, nil) = %v, want nil on shutdown", err)
 	}
 }
 
@@ -127,7 +127,7 @@ func TestDispatchModeRPCWithExplicitSocketFallsBackToSocketMode(t *testing.T) {
 	go func() {
 		defer close(done)
 		stderr = captureStderr(t, func() {
-			err = dispatchMode(ctx, "rpc", "", nil, "sid", nil, "test-model", config.Config{}, nil, "")
+			err = dispatchMode(ctx, "rpc", "", nil, "sid", nil, "test-model", config.Config{}, nil, "", nil)
 		})
 	}()
 
@@ -174,10 +174,10 @@ func TestDispatchModeRPCServesTheStdioProtocol(t *testing.T) {
 
 	var err error
 	out := captureStdout(t, func() {
-		err = dispatchMode(context.Background(), "rpc", "", nil, "sess-1", nil, "test-model", config.Config{}, nil, "")
+		err = dispatchMode(context.Background(), "rpc", "", nil, "sess-1", nil, "test-model", config.Config{}, nil, "", nil)
 	})
 	if err != nil {
-		t.Fatalf("dispatchMode(rpc) = %v, want nil when stdin closes", err)
+		t.Fatalf("dispatchMode(rpc, nil) = %v, want nil when stdin closes", err)
 	}
 
 	var ids []string
@@ -216,10 +216,10 @@ func TestDispatchModeRPCSetModelRejectsUnknownModels(t *testing.T) {
 
 	var err error
 	out := captureStdout(t, func() {
-		err = dispatchMode(context.Background(), "rpc", "", ag, sessionID, nil, "test-model", config.Config{}, tracker, "")
+		err = dispatchMode(context.Background(), "rpc", "", ag, sessionID, nil, "test-model", config.Config{}, tracker, "", nil)
 	})
 	if err != nil {
-		t.Fatalf("dispatchMode(rpc) = %v, want nil when stdin closes", err)
+		t.Fatalf("dispatchMode(rpc, nil) = %v, want nil when stdin closes", err)
 	}
 
 	line := strings.TrimSpace(out)
@@ -260,10 +260,10 @@ func TestDispatchModeRPCSetModelHonorsTheNamedProvider(t *testing.T) {
 
 	var err error
 	out := captureStdout(t, func() {
-		err = dispatchMode(context.Background(), "rpc", "", ag, sessionID, nil, "test-model", cfg, tracker, "")
+		err = dispatchMode(context.Background(), "rpc", "", ag, sessionID, nil, "test-model", cfg, tracker, "", nil)
 	})
 	if err != nil {
-		t.Fatalf("dispatchMode(rpc) = %v, want nil when stdin closes", err)
+		t.Fatalf("dispatchMode(rpc, nil) = %v, want nil when stdin closes", err)
 	}
 
 	var resp map[string]any

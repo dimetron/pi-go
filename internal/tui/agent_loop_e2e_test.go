@@ -12,6 +12,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/dimetron/pi-go/internal/agent"
+	agentrun "github.com/dimetron/pi-go/internal/run"
 	"github.com/dimetron/pi-go/internal/tools"
 )
 
@@ -45,10 +46,10 @@ func (m *loopLLM) GenerateContent(_ context.Context, _ *llmmodel.LLMRequest, _ b
 }
 
 // TestRunAgentLoop_AbortsStuckBashLoop exercises the full runAgentLoop event
-// pipeline (not just the stuckDetector in isolation) against a model that keeps
+// pipeline (not just the agentrun.Detector in isolation) against a model that keeps
 // emitting an identical failing bash call. It guards the end-to-end wiring:
 // SSE RunStreaming must deliver FunctionResponse events to the loop, and
-// observeResult must abort the run once the same call fails maxRepeatErrorCalls
+// observeResult must abort the run once the same call fails agentrun.MaxRepeatErrorCalls
 // times in a row. Regression for the minimax-m3:cloud empty-args tool loop.
 func TestRunAgentLoop_AbortsStuckBashLoop(t *testing.T) {
 	dir := t.TempDir()
@@ -104,11 +105,11 @@ func TestRunAgentLoop_AbortsStuckBashLoop(t *testing.T) {
 		t.Fatalf("expected loop-aborted error, got: %v", doneErr)
 	}
 	// The guard fires every attempt, and a stuck turn is handed back to the
-	// model maxStuckRecoveries times before the run ends — so the bound is
+	// model agentrun.MaxStuckRecoveries times before the run ends — so the bound is
 	// per-attempt, not per-run. Anything above this means a guard stopped firing.
-	wantCalls := maxRepeatErrorCalls * (1 + maxStuckRecoveries)
+	wantCalls := agentrun.MaxRepeatErrorCalls * (1 + agentrun.MaxStuckRecoveries)
 	if toolCalls != wantCalls {
 		t.Fatalf("aborted after %d identical failing tool calls, want %d (%d per attempt x %d attempts)",
-			toolCalls, wantCalls, maxRepeatErrorCalls, 1+maxStuckRecoveries)
+			toolCalls, wantCalls, agentrun.MaxRepeatErrorCalls, 1+agentrun.MaxStuckRecoveries)
 	}
 }

@@ -3,32 +3,31 @@ package server
 import (
 	"context"
 	"fmt"
-	"iter"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 
 	acp "github.com/coder/acp-go-sdk"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
-	"google.golang.org/adk/v2/agent/llmagent"
 	adkmodel "google.golang.org/adk/v2/model"
 	adksession "google.golang.org/adk/v2/session"
 	adktool "google.golang.org/adk/v2/tool"
 
 	"github.com/dimetron/pi-go/internal/acp/server/adapter"
 	piagent "github.com/dimetron/pi-go/internal/agent"
+	"github.com/dimetron/pi-go/internal/appinit"
 	"github.com/dimetron/pi-go/internal/autocompact"
 	"github.com/dimetron/pi-go/internal/config"
 	"github.com/dimetron/pi-go/internal/ctxwindow"
-	"github.com/dimetron/pi-go/internal/extension"
 	"github.com/dimetron/pi-go/internal/gitroot"
 	"github.com/dimetron/pi-go/internal/guardrail"
 	"github.com/dimetron/pi-go/internal/lsp"
+	"github.com/dimetron/pi-go/internal/memory"
 	"github.com/dimetron/pi-go/internal/otel"
 	"github.com/dimetron/pi-go/internal/provider"
+	"github.com/dimetron/pi-go/internal/run"
 	pisession "github.com/dimetron/pi-go/internal/session"
 	"github.com/dimetron/pi-go/internal/subagent"
 	"github.com/dimetron/pi-go/internal/tools"
@@ -66,10 +65,16 @@ type RuntimeConfig struct {
 type piSessionState struct {
 	mu          sync.Mutex // serializes turns, which share the agent and bash output sink
 	agent       *piagent.Agent
-	sessionID   string // ADK session ID — reused across turns for history continuity
+	sess        *run.Session // drives every turn: retry, budget, loop and overflow recovery
+	sessionID   string       // ADK session ID — reused across turns for history continuity
 	streamProxy *streamProxy
 	bashSup     *tools.BashSupervisor
-	cleanup     func()
+	approver    *acpApprover
+	// background holds results of background subagents that finish between
+	// prompts (nil when the session has no subagent tool); they are put in
+	// front of the next prompt.
+	background *tools.BackgroundRegistry
+	cleanup    func()
 }
 
 // streamProxy implements extension.ToolCallReporter and forwards to the
@@ -126,20 +131,45 @@ func NewPromptHandler(rt RuntimeConfig) PromptHandler {
 	var mu sync.Mutex
 	sessions := map[string]*piSessionState{}
 
-	return func(ctx context.Context, turn PromptTurn) (PromptResult, error) {
+	return promptHandler(func(ctx context.Context, turn PromptTurn) (*piSessionState, error) {
 		mu.Lock()
 		ps := sessions[turn.SessionID]
 		mu.Unlock()
+		if ps != nil {
+			return ps, nil
+		}
+		ps, err := initPiSessionState(ctx, rt, turn)
+		if err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		sessions[turn.SessionID] = ps
+		mu.Unlock()
+		return ps, nil
+	})
+}
 
-		if ps == nil {
-			var err error
-			ps, err = initPiSessionState(ctx, rt, turn)
-			if err != nil {
-				return PromptResult{}, err
-			}
-			mu.Lock()
-			sessions[turn.SessionID] = ps
-			mu.Unlock()
+// NewPromptHandlerFor serves every turn from one prepared agent and run
+// session, for callers that build their own runtime (embedding, tests). deps
+// carries the Hub the agent was built with; nil gives the session no Hub.
+func NewPromptHandlerFor(ag *piagent.Agent, sessionID string, deps *appinit.RunDeps) (PromptHandler, error) {
+	sess, err := deps.NewSession(ag, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	ps := &piSessionState{
+		agent: ag, sess: sess, sessionID: sessionID,
+		streamProxy: &streamProxy{}, bashSup: tools.NewBashSupervisor(),
+	}
+	return promptHandler(func(context.Context, PromptTurn) (*piSessionState, error) { return ps, nil }), nil
+}
+
+// promptHandler runs a turn on the session state state returns for it.
+func promptHandler(state func(context.Context, PromptTurn) (*piSessionState, error)) PromptHandler {
+	return func(ctx context.Context, turn PromptTurn) (PromptResult, error) {
+		ps, err := state(ctx, turn)
+		if err != nil {
+			return PromptResult{}, err
 		}
 
 		ps.mu.Lock()
@@ -149,6 +179,10 @@ func NewPromptHandler(rt RuntimeConfig) PromptHandler {
 		stream := adapter.New(turn.Updater)
 		finishTurn := ps.beginTurnStream(ctx, stream)
 		defer finishTurn()
+		if ps.approver != nil {
+			ps.approver.swap(turn.Updater)
+			defer ps.approver.swap(nil)
+		}
 
 		return runPromptTurn(ctx, turn, ps, stream)
 	}
@@ -184,7 +218,14 @@ func initPiSessionState(ctx context.Context, rt RuntimeConfig, turn PromptTurn) 
 		return nil, err
 	}
 
-	res, err := buildSessionResources(rt, cfg, turn, cwd, providerName, span)
+	// The run session's Hub writes steer messages through the session service,
+	// so the agent and the Hub must share one. Without a persistent service
+	// each ACP session keeps its own in-memory transcript.
+	sessionSvc := rt.SessionService
+	if sessionSvc == nil {
+		sessionSvc = adksession.InMemoryService()
+	}
+	res, err := buildSessionResources(ctx, rt, cfg, sessionSvc, turn, cwd, providerName, llm, span)
 	if err != nil {
 		return nil, err
 	}
@@ -193,15 +234,16 @@ func initPiSessionState(ctx context.Context, rt RuntimeConfig, turn PromptTurn) 
 
 	ag, err := piagent.New(piagent.Config{
 		Model:                llm,
-		Tools:                res.coreTools,
-		Toolsets:             buildToolsetsFromCfg(cfg, rt.KagentTools),
+		Tools:                res.runtime.Tools,
+		Toolsets:             res.runtime.Toolsets,
 		Instruction:          instruction,
-		SessionService:       rt.SessionService,
+		SessionService:       sessionSvc,
 		WorkingDir:           cwd,
 		Version:              rt.Version,
-		BeforeToolCallbacks:  res.beforeCBs,
-		AfterToolCallbacks:   res.afterCBs,
-		BeforeModelCallbacks: res.beforeModelCBs,
+		BeforeToolCallbacks:  res.runtime.BeforeTool,
+		AfterToolCallbacks:   res.runtime.AfterTool,
+		BeforeModelCallbacks: res.runtime.BeforeModel,
+		AfterModelCallbacks:  res.runtime.AfterModel,
 	})
 	if err != nil {
 		res.cleanup()
@@ -214,15 +256,29 @@ func initPiSessionState(ctx context.Context, rt RuntimeConfig, turn PromptTurn) 
 		return nil, err
 	}
 	span.SetAttributes(attribute.Bool("session.resumed", resumed))
+	res.memory.arm(ctx, sessionID)
 
-	installAutoCompact(ctx, rt, cfg, ag, llm, tokenTracker)
+	res.runtime.Run.Compact = autocompact.ForceCompact(
+		installAutoCompact(ctx, rt, cfg, ag, llm, tokenTracker, res.runtime.Deduper))
 
+	sess, err := res.runtime.Run.NewSession(ag, sessionID)
+	if err != nil {
+		res.cleanup()
+		return nil, fmt.Errorf("starting run session: %w", err)
+	}
+	cleanup := res.cleanup
 	return &piSessionState{
 		agent:       ag,
+		sess:        sess,
 		sessionID:   sessionID,
 		streamProxy: res.proxy,
 		bashSup:     res.bashSup,
-		cleanup:     res.cleanup,
+		approver:    res.approver,
+		background:  res.runtime.Background,
+		cleanup: func() {
+			sess.Shutdown(run.ShutdownWait)
+			cleanup()
+		},
 	}, nil
 }
 
@@ -245,11 +301,13 @@ func installAutoCompact(
 	ag *piagent.Agent,
 	llm adkmodel.LLM,
 	tracker *guardrail.Tracker,
-) {
+	deduper *tools.ResultDeduper,
+) autocompact.Deps {
 	svc, _ := rt.SessionService.(*pisession.FileService)
-	hook := autocompact.BuildHook(autocompact.Deps{
+	deps := autocompact.Deps{
 		SessionSvc:    svc,
 		Tracker:       tracker,
+		Deduper:       deduper,
 		Cfg:           autocompact.ConfigFrom(cfg),
 		SummarizerLLM: llm,
 		// No session logger on this path, and stdout belongs to the ACP wire
@@ -258,10 +316,11 @@ func installAutoCompact(
 		Notify: func(msg string) {
 			slog.InfoContext(ctx, "acp-server: auto-compact", "outcome", msg)
 		},
-	})
-	if hook != nil {
+	}
+	if hook := autocompact.BuildHook(deps); hook != nil {
 		ag.SetPreTurnHook(hook)
 	}
+	return deps
 }
 
 // openPiSession settles the ADK session a turn runs in and reports whether it
@@ -417,105 +476,122 @@ func resolveSessionProvider(cfg config.Config, flagBaseURL, modelName, providerN
 	return info, baseURL, nil
 }
 
-// sessionResources holds the tools and callbacks a session runs with, plus the
-// cleanup that releases the sandbox, orchestrator and LSP manager behind them.
+// sessionResources holds what a session's agent is built from, plus the cleanup
+// that releases the sandbox, orchestrator, LSP manager and memory behind it.
 type sessionResources struct {
-	coreTools      []adktool.Tool
-	beforeCBs      []llmagent.BeforeToolCallback
-	afterCBs       []llmagent.AfterToolCallback
-	beforeModelCBs []llmagent.BeforeModelCallback
-	proxy          *streamProxy
-	bashSup        *tools.BashSupervisor
-	cleanup        func()
+	runtime *appinit.Runtime
+	proxy   *streamProxy
+	bashSup *tools.BashSupervisor
+	// approver answers permission "ask" rules through the current turn's peer.
+	approver *acpApprover
+	// memory arms observation recording once the session id is known.
+	memory  *sessionMemory
+	cleanup func()
 }
 
-// buildSessionResources opens the sandbox and starts the subagent orchestrator
-// and LSP manager, assembling the tool set and callbacks around them. On
-// failure it releases whatever it had already opened.
-func buildSessionResources(rt RuntimeConfig, cfg config.Config, turn PromptTurn, cwd, providerName string, span trace.Span) (*sessionResources, error) {
+// sessionMemory is the observation memory of one ACP session.
+type sessionMemory struct {
+	store     memory.Store
+	worker    *memory.Worker
+	recorder  *appinit.MemoryRecorder
+	sessionID string
+	project   string
+}
+
+// arm starts recording under sessionID. A session without memory is a no-op.
+func (m *sessionMemory) arm(ctx context.Context, sessionID string) {
+	if m == nil || m.store == nil {
+		return
+	}
+	appinit.ArmMemorySession(ctx, m.store, sessionID, m.project, &m.sessionID)
+	m.recorder.SetReady(sessionID, m.worker)
+}
+
+// buildSessionResources opens the sandbox and starts the subagent orchestrator,
+// LSP manager and memory, then hands them to appinit.Build, the same
+// composition root the CLI and TUI use. On failure it releases whatever it had
+// already opened.
+func buildSessionResources(ctx context.Context, rt RuntimeConfig, cfg config.Config, sessions adksession.Service, turn PromptTurn, cwd, providerName string, llm adkmodel.LLM, span trace.Span) (*sessionResources, error) {
 	sandboxRoot := cwd
 	if rt.SandboxRootFunc != nil {
 		sandboxRoot = rt.SandboxRootFunc(turn)
 	}
 
-	sandbox, err := tools.NewSandbox(sandboxRoot, os.Getenv("PI_WORKTREE_ROOT"))
+	sandbox, _, err := appinit.NewSandbox(sandboxRoot, os.Getenv("PI_WORKTREE_ROOT"))
 	if err != nil {
-		return nil, fmt.Errorf("creating sandbox: %w", err)
+		return nil, err
 	}
 	span.SetAttributes(attribute.String("session.sandbox_root", sandbox.Dir()))
-	if home, hErr := os.UserHomeDir(); hErr == nil {
-		_ = sandbox.AddExtraDir(filepath.Join(home, ".pi-go"), tools.WithProtected(tools.PiHomeProtected()...))
-	}
 
 	bashSup := tools.NewBashSupervisor()
-	coreTools, err := tools.CoreTools(sandbox, tools.WithBashSupervisor(bashSup))
-	if err != nil {
-		_ = sandbox.Close()
-		return nil, fmt.Errorf("creating core tools: %w", err)
-	}
-	bashCtlTools, err := tools.BashControlTools(bashSup)
-	if err != nil {
-		_ = sandbox.Close()
-		return nil, fmt.Errorf("creating bash control tools: %w", err)
-	}
-	coreTools = append(coreTools, bashCtlTools...)
-
 	orch := newSessionOrchestrator(rt, cfg, cwd)
 	lspMgr := lsp.NewManager(nil)
+
+	res := &sessionResources{bashSup: bashSup, memory: &sessionMemory{project: cwd}}
+	closeMemory := func() {}
 	cleanup := func() {
 		// Backgrounded commands outlive the turn by design, so the session
 		// teardown is the only thing that will ever reap them.
 		bashSup.KillAll()
 		lspMgr.Shutdown()
 		orch.Shutdown()
+		closeMemory()
 		_ = sandbox.Close()
 	}
+	res.cleanup = cleanup
 
-	agentTools, err := tools.AgentTools(orch, func(agentID, eventType, content string) {})
-	if err != nil {
-		cleanup()
-		return nil, fmt.Errorf("creating agent tools: %w", err)
+	// Memory is best-effort; the summary at close reads the session id the
+	// first turn arms. The worker outlives the turn that created it, so it must
+	// not inherit that turn's cancellation.
+	store, worker, closer := appinit.OpenMemory(context.WithoutCancel(ctx), cfg, false, orch, llm, &res.memory.sessionID, cwd)
+	closeMemory = closer
+	if store != nil {
+		res.memory.store, res.memory.worker = store, worker
+		res.memory.recorder = appinit.NewMemoryRecorder(cfg, cwd)
 	}
-	coreTools = append(coreTools, agentTools...)
-
-	lspTools, err := tools.LSPTools(lspMgr, sandbox)
-	if err != nil {
-		cleanup()
-		return nil, fmt.Errorf("creating LSP tools: %w", err)
-	}
-	coreTools = append(coreTools, lspTools...)
-
-	hooks := convertHooks(cfg.Hooks)
-	beforeCBs := extension.BuildBeforeToolCallbacks(hooks)
-	afterCBs := extension.BuildAfterToolCallbacks(hooks)
 
 	// The streamProxy is set to the current turn's stream before each RunStreaming
 	// call, so tool-call events reach the active ACP peer even though the agent
 	// instance is shared across turns.
 	proxy := &streamProxy{}
-	toolBefore, toolAfter := extension.BuildToolCallCallbacks(proxy)
-	beforeCBs = append(beforeCBs, toolBefore...)
-	afterCBs = append(afterCBs, toolAfter...)
-	afterCBs = append(afterCBs, lsp.BuildLSPAfterToolCallback(lspMgr))
+	res.proxy = proxy
+	res.approver = &acpApprover{}
 
-	// Inject image bytes (screenshots) as visible InlineData parts for the model.
-	beforeModelCBs := []llmagent.BeforeModelCallback{
-		extension.BuildReadImageCallback(sandbox, providerName),
+	built, err := appinit.Build(appinit.Options{
+		Config:         cfg,
+		Provider:       providerName,
+		Sandbox:        sandbox,
+		BashSup:        bashSup,
+		Sessions:       sessions,
+		Orchestrator:   orch,
+		AgentEvent:     func(agentID, eventType, content string) {},
+		LSP:            lspMgr,
+		LSPMode:        tools.LSPMin,
+		MemoryStore:    res.memory.store,
+		MemoryRecorder: res.memory.recorder,
+		ToolReporter:   proxy,
+		Approver:       res.approver,
+		Logf:           func(format string, args ...any) { slog.Debug(fmt.Sprintf(format, args...)) },
+		Toolsets:       buildToolsetsFromCfg(cfg, rt.KagentTools),
+		Warn:           func(format string, args ...any) { slog.Warn(fmt.Sprintf(format, args...)) },
+	})
+	if err != nil {
+		cleanup()
+		return nil, err
 	}
-
-	// Fold the after-tool chain into the single callback ADK runs. ADK's
-	// Flow.invokeAfterToolCallbacks returns at the first callback that yields a
-	// non-nil result, and every callback above returns the result map, so passing
-	// the slice ran only the first entry and skipped the LSP after-hook.
-	return &sessionResources{
-		coreTools:      coreTools,
-		beforeCBs:      beforeCBs,
-		afterCBs:       extension.ComposeAfterToolChain(afterCBs),
-		beforeModelCBs: beforeModelCBs,
-		proxy:          proxy,
-		bashSup:        bashSup,
-		cleanup:        cleanup,
-	}, nil
+	res.runtime = built
+	if built.Background != nil {
+		// A prompt is request-scoped: there is no channel for a turn that
+		// starts after its response, so a finished background run is held and
+		// goes in front of the next prompt (runPromptTurn).
+		built.Background.HoldResults()
+		prev := res.cleanup
+		res.cleanup = func() {
+			built.Background.Shutdown() // kill children before the sandbox closes
+			prev()
+		}
+	}
+	return res, nil
 }
 
 // newSessionOrchestrator starts the subagent orchestrator for cwd. Agent
@@ -535,31 +611,80 @@ func newSessionOrchestrator(rt RuntimeConfig, cfg config.Config, cwd string) *su
 	return orch
 }
 
-// runPromptTurn runs one prompt turn against the cached pi session.
+// runPromptTurn runs one prompt turn on the cached run session and renders its
+// events to the ACP stream. The stop reason follows how the turn ended, so a
+// client can tell a finished answer from a spent step allowance or a reply cut
+// off at the output limit.
 func runPromptTurn(ctx context.Context, turn PromptTurn, ps *piSessionState, stream *adapter.Stream) (PromptResult, error) {
-	retryCfg := piagent.DefaultRetryConfig()
-	for ev, err := range piagent.WithRetry(retryCfg, func() iter.Seq2[*adksession.Event, error] {
-		return ps.agent.RunStreaming(ctx, ps.sessionID, turn.Prompt)
-	}) {
-		if err != nil {
-			if ctx.Err() != nil {
+	events, detach := ps.sess.Subscribe()
+	defer detach()
+	prompt := turn.Prompt
+	if ps.background != nil {
+		prompt = run.FormatHeldBackground(ps.background.DrainHeld()) + prompt
+	}
+	if err := ps.sess.Submit(run.Input{Text: prompt}, run.FollowUp); err != nil {
+		return PromptResult{}, fmt.Errorf("agent run: %w", err)
+	}
+	// Canceled mid-turn: stop the input, and if it never started, stop waiting.
+	gone := make(chan struct{})
+	defer context.AfterFunc(ctx, func() {
+		ps.sess.Stop(run.StopUser)
+		<-ps.sess.Idle()
+		close(gone)
+	})()
+	for {
+		var ev run.Event
+		select {
+		case e, ok := <-events:
+			if !ok {
 				return PromptResult{FinalText: stream.Final(), StopReason: acp.StopReasonCancelled}, nil
 			}
-			return PromptResult{}, fmt.Errorf("agent run: %w", err)
+			ev = e
+		case <-gone:
+			return PromptResult{FinalText: stream.Final(), StopReason: acp.StopReasonCancelled}, nil
 		}
-		// Without this a provider failure ends the turn with StopReasonEndTurn
-		// and empty text, and the ACP client shows nothing. See EventError.
-		if evErr := piagent.EventError(ev); evErr != nil {
-			return PromptResult{}, fmt.Errorf("agent run: %w", evErr)
+		if text, ok := run.NoticeText(ev); ok {
+			if err := stream.OnNotice(ctx, text); err != nil {
+				return PromptResult{}, fmt.Errorf("stream notice: %w", err)
+			}
+			continue
 		}
-		if err := stream.OnEvent(ctx, ev); err != nil {
-			return PromptResult{}, fmt.Errorf("stream event: %w", err)
+		switch ev.Kind {
+		case run.KindEvent:
+			if err := stream.OnEvent(ctx, ev.Session); err != nil {
+				return PromptResult{}, fmt.Errorf("stream event: %w", err)
+			}
+		case run.KindTurnEnd:
+			return turnResult(ev, stream)
 		}
 	}
-	if ctx.Err() != nil {
-		return PromptResult{FinalText: stream.Final(), StopReason: acp.StopReasonCancelled}, nil
+}
+
+// turnResult maps how a turn ended to the prompt result. A provider failure or
+// a loop the model could not be talked out of is an error, so the client shows
+// it rather than an empty answer.
+func turnResult(ev run.Event, stream *adapter.Stream) (PromptResult, error) {
+	res := PromptResult{FinalText: stream.Final(), StopReason: StopReasonFor(ev.Outcome)}
+	if ev.Err != nil {
+		return PromptResult{}, fmt.Errorf("agent run: %w", ev.Err)
 	}
-	return PromptResult{FinalText: stream.Final(), StopReason: acp.StopReasonEndTurn}, nil
+	return res, nil
+}
+
+// StopReasonFor maps a run outcome to the ACP stop reason. The A2A server
+// reads the same reason to pick the task state.
+func StopReasonFor(o run.Outcome) acp.StopReason {
+	switch o {
+	case run.OutcomeBudget, run.OutcomeLoop:
+		return acp.StopReasonMaxTurnRequests
+	case run.OutcomeTruncated:
+		return acp.StopReasonMaxTokens
+	case run.OutcomeRefused:
+		return acp.StopReasonRefusal
+	case run.OutcomeStopped:
+		return acp.StopReasonCancelled
+	}
+	return acp.StopReasonEndTurn
 }
 
 func providerEnvVar(p string) string {
@@ -597,19 +722,6 @@ func mergeExtraHeaders(cfgHeaders map[string]string, cliHeaders []string) map[st
 	return merged
 }
 
-func convertHooks(cfgHooks []config.HookConfig) []extension.HookConfig {
-	hooks := make([]extension.HookConfig, len(cfgHooks))
-	for i, h := range cfgHooks {
-		hooks[i] = extension.HookConfig{
-			Event:   h.Event,
-			Command: h.Command,
-			Tools:   h.Tools,
-			Timeout: h.Timeout,
-		}
-	}
-	return hooks
-}
-
 // buildToolsetsFromCfg assembles the toolsets an ACP session exposes: the
 // configured MCP servers, the llms.txt documentation sources that back
 // fetch_docs, and — when the session is a kagent harness — the kagent control
@@ -626,7 +738,7 @@ func convertHooks(cfgHooks []config.HookConfig) []extension.HookConfig {
 // has no controller to talk to. Gating on KAGENT_API_URL alone would hand an
 // editor session tools that only work inside a cluster.
 func buildToolsetsFromCfg(cfg config.Config, kagent bool) []adktool.Toolset {
-	toolsets := buildMCPToolsetsFromCfg(cfg)
+	toolsets := appinit.BuildToolsets(cfg)
 	if kagent {
 		// The servers an AgentTemplate declares are compiled by the controller
 		// into KAGENT_CONFIG_JSON, never into the Harness spec, so a harness
@@ -634,9 +746,6 @@ func buildToolsetsFromCfg(cfg config.Config, kagent bool) []adktool.Toolset {
 		// what makes "tools: [mcp: ...]" in a template actually reach the
 		// model.
 		toolsets = append(toolsets, kagentMCPToolsetsFromEnv(os.Getenv)...)
-	}
-	if llms := cfg.LLMSSources(); llms != nil {
-		toolsets = append(toolsets, tools.NewLLMSCachedToolset(llms))
 	}
 	if kagent {
 		// NewKagentToolset returns nil when no controller URL is known, so a
@@ -646,28 +755,6 @@ func buildToolsetsFromCfg(cfg config.Config, kagent bool) []adktool.Toolset {
 		}
 	}
 	return toolsets
-}
-
-// buildMCPToolsetsFromCfg converts cfg.MCP servers into resilient ADK toolsets
-// so the ACP server exposes the same MCP tools that the TUI/interactive paths
-// already use. A nil return means no MCP servers are configured.
-func buildMCPToolsetsFromCfg(cfg config.Config) []adktool.Toolset {
-	if cfg.MCP == nil || len(cfg.MCP.Servers) == 0 {
-		return nil
-	}
-	servers := make([]extension.MCPServerConfig, len(cfg.MCP.Servers))
-	for i, s := range cfg.MCP.Servers {
-		servers[i] = extension.MCPServerConfig{
-			Name:    s.Name,
-			Command: s.Command,
-			Args:    s.Args,
-			URL:     s.URL,
-			Headers: s.Headers,
-			OAuth:   s.OAuth,
-		}
-	}
-	ts, _ := extension.BuildMCPToolsets(servers)
-	return ts
 }
 
 // detectGitRoot returns the repository root containing dir. Inside a linked

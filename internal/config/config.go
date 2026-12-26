@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/dimetron/pi-go/internal/notice"
+	"github.com/dimetron/pi-go/internal/permission"
 	"github.com/dimetron/pi-go/internal/trust"
 )
 
@@ -153,11 +154,21 @@ type Config struct {
 	//
 	// A pointer so "unset" is distinguishable from an explicit false: the
 	// default is on, and a plain bool would make it impossible to turn off.
-	PlanAutoFix    *bool          `json:"planAutoFix,omitempty"`
-	Tools          map[string]any `json:"tools,omitempty"`
-	MCP            *MCPConfig     `json:"mcp,omitempty"`
-	Hooks          []HookConfig   `json:"hooks,omitempty"`
-	MaxDailyTokens int64          `json:"maxDailyTokens,omitempty"` // 0 = unlimited
+	PlanAutoFix *bool          `json:"planAutoFix,omitempty"`
+	Tools       map[string]any `json:"tools,omitempty"`
+	MCP         *MCPConfig     `json:"mcp,omitempty"`
+	Hooks       []HookConfig   `json:"hooks,omitempty"`
+	// Permissions are the user's rules from ~/.pi-go/config.json, in order;
+	// see internal/permission. ProjectPermissions come only from a project
+	// config.json the user has trusted. They are kept apart because a user
+	// "deny" is final: a project rule can never override it.
+	Permissions        []permission.Rule `json:"permissions,omitempty"`
+	ProjectPermissions []permission.Rule `json:"-"`
+	MaxDailyTokens     int64             `json:"maxDailyTokens,omitempty"` // 0 = unlimited
+	// MaxSteps is how many model calls one user input may use before the
+	// model is asked to report and its tool calls are dropped. 0 uses the
+	// default (100); a negative value means unlimited. --max-steps overrides it.
+	MaxSteps int `json:"maxSteps,omitempty"`
 	// ContextWindow overrides the model's context window in tokens. Needed for
 	// models absent from the embedded catalog (notably the opencode ones):
 	// auto-compaction measures a percentage of the window, so it stays off
@@ -431,7 +442,11 @@ func loadConfigFiles(cfg *Config, cwd string) error {
 	// base URLs and TLS settings, so it is applied only once the user has
 	// approved its content; see internal/trust.
 	if projectPath := findNearestProjectFile(cwd, filepath.Join(".pi-go", "config.json")); projectPath != "" && trust.Allowed(projectPath) {
-		if err := loadFile(projectPath, cfg); err != nil && !os.IsNotExist(err) {
+		userPerms := cfg.Permissions
+		cfg.Permissions = nil
+		err := loadFile(projectPath, cfg)
+		cfg.ProjectPermissions, cfg.Permissions = cfg.Permissions, userPerms
+		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}

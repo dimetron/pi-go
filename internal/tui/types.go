@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/dimetron/pi-go/internal/agent"
+	"github.com/dimetron/pi-go/internal/appinit"
+	"github.com/dimetron/pi-go/internal/checkpoint"
 	"github.com/dimetron/pi-go/internal/config"
 	"github.com/dimetron/pi-go/internal/extension"
 	"github.com/dimetron/pi-go/internal/logger"
@@ -18,7 +20,10 @@ import (
 
 // Config holds configuration for the TUI.
 type Config struct {
-	Agent        *agent.Agent
+	Agent *agent.Agent
+	// Run builds the run session turns go through; nil gives a session with no
+	// Hub (retry, loop and overflow recovery only), as unit tests use.
+	Run          *appinit.RunDeps
 	LLM          llmmodel.LLM // The active LLM, used by /ping.
 	SessionID    string
 	AppVersion   string
@@ -99,6 +104,16 @@ type Config struct {
 	// A2A holds the configured A2A agent endpoints, shown in the sidebar.
 	A2A *config.A2AConfig
 
+	// Approvals answers permission "ask" rules with a prompt in the transcript.
+	// Nil leaves them to the policy's approver (none: "ask" is a denial).
+	Approvals *Approvals
+	// Checkpoints takes a file checkpoint before each user turn and backs
+	// /undo. Nil turns both off.
+	Checkpoints *checkpoint.Store
+	// BackgroundCh receives finished background subagent runs; the TUI feeds
+	// each to the model as a synthetic follow-up. Nil when the tool is off.
+	BackgroundCh <-chan tools.BackgroundResult
+
 	// ModelSwitcher creates a new LLM instance for the given model name,
 	// updates the token tracker's context window size, and returns the
 	// wrapped LLM, resolved model name, and provider. Used by /model <name>.
@@ -130,7 +145,9 @@ type InitEvent struct {
 
 // InitResult holds the fully initialized subsystems delivered by deferred init.
 type InitResult struct {
-	Agent     *agent.Agent
+	Agent *agent.Agent
+	// Run builds the run session turns go through (see Config.Run).
+	Run       *appinit.RunDeps
 	SessionID string
 	// SessionTitle is the default title the agent applied to the new session
 	// (git repo name, or CWD basename). The TUI seeds its terminal window/tab
@@ -170,6 +187,10 @@ type InitResult struct {
 	MCPToolsets []adktool.Toolset
 	// MCPServers holds the configured MCP server definitions.
 	MCPServers []extension.MCPServerConfig
+	// Approvals, Checkpoints and BackgroundCh: see Config.
+	Approvals    *Approvals
+	Checkpoints  *checkpoint.Store
+	BackgroundCh <-chan tools.BackgroundResult
 }
 
 // CompactStatsProvider provides compaction statistics for TUI display.

@@ -2,6 +2,10 @@ package provider
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/dimetron/pi-go/internal/toolargs"
 
 	"google.golang.org/genai"
 )
@@ -62,4 +66,24 @@ func oaiMaxOutputTokens(config *genai.GenerateContentConfig, fallback int64) int
 		return int64(config.MaxOutputTokens)
 	}
 	return fallback
+}
+
+// parseToolArgs decodes a tool call's JSON arguments. Empty input is an
+// argument-less call (nil). Input that fails to parse — a stream cut off at
+// the output-token cap is the usual cause — yields a map carrying only
+// toolargs.MalformedKey, never a silent nil: running the tool with no
+// arguments would hide the truncation from the model.
+func parseToolArgs(name, raw string) map[string]any {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(raw), &args); err != nil {
+		return map[string]any{toolargs.MalformedKey: fmt.Sprintf(
+			"the arguments for tool %q were not valid JSON (%v) and the tool was not run. "+
+				"The response was most likely truncated at the output token limit "+
+				"(%d bytes received). Retry with a smaller call, for example split a large file write into several steps.",
+			name, err, len(raw))}
+	}
+	return args
 }

@@ -45,6 +45,7 @@ specs/
 | 000-improve-test-coverage/                            | idea..summary | Test coverage improvements                   |
 | 001-code-review-codex/                                | prompt        | Code review using OpenAI Codex CLI           |
 | 002-research-coding-agents-session-log-optimizations/ | idea..summary | Session log error patterns and optimizations |
+| 003-agent-core/ | idea, req, research, design, plan, review | One run controller, safer tool calls, subagent contract, undo and todo |
 
 ### features/LLM (Language Model Research)
 

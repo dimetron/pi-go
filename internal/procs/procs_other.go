@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"runtime"
+	"strconv"
 	"time"
 )
 
@@ -22,6 +24,12 @@ func terminate(cmd *exec.Cmd, _ time.Duration) error {
 func kill(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {
 		return nil
+	}
+	if runtime.GOOS == "windows" {
+		// No process groups here: taskkill /T walks the child's process tree,
+		// which is what a group kill does on Unix. Best effort; the plain Kill
+		// below still stops the child itself.
+		_ = exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
 	}
 	if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return err

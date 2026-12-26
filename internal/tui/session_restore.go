@@ -116,6 +116,7 @@ func (m *model) restoreSession() {
 	for ev := range resp.Session.Events().All() {
 		events = append(events, ev)
 	}
+	m.todos = todosFromEvents(events)
 	if restored := restoreTranscript(events); len(restored) > 0 {
 		m.chatModel.Messages = append(restored, m.chatModel.Messages...)
 		m.chatModel.Scroll = 0

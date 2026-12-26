@@ -103,14 +103,16 @@ func ChildEnv(parentBudget int) []string {
 	child := childConcurrency(parentBudget)
 
 	prefix := ConcurrencyEnvVar + "="
-	out := make([]string, 0, len(env)+1)
+	depthPrefix := EnvDepth + "="
+	out := make([]string, 0, len(env)+2)
 	for _, entry := range env {
-		if strings.HasPrefix(entry, prefix) {
+		if strings.HasPrefix(entry, prefix) || strings.HasPrefix(entry, depthPrefix) {
 			continue // replaced below, never inherited unchanged
 		}
 		out = append(out, entry)
 	}
-	return append(out, prefix+strconv.Itoa(child))
+	out = append(out, prefix+strconv.Itoa(child))
+	return append(out, depthPrefix+strconv.Itoa(Depth()+1))
 }
 
 // matchesAllowlist checks if an env var name matches any entry in the allowlist.

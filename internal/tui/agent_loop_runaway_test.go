@@ -12,17 +12,18 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/dimetron/pi-go/internal/agent"
+	agentrun "github.com/dimetron/pi-go/internal/run"
 	"github.com/dimetron/pi-go/internal/tools"
 )
 
 const runawayPhrase = "Let me look at how the TUI renders messages and whether hook output surfaces. "
 
 func TestStuckDetector_ObserveOutput_TripsOnRepeatedPhrase(t *testing.T) {
-	s := &stuckDetector{}
+	s := &agentrun.Detector{}
 	var stuck bool
 	var detail string
-	for range maxOutputRepeats * 4 {
-		if stuck, detail = s.observeOutput(runawayPhrase); stuck {
+	for range agentrun.MaxOutputRepeats * 4 {
+		if stuck, detail = s.ObserveOutput(runawayPhrase); stuck {
 			break
 		}
 	}
@@ -35,11 +36,11 @@ func TestStuckDetector_ObserveOutput_TripsOnRepeatedPhrase(t *testing.T) {
 }
 
 func TestStuckDetector_ObserveOutput_AllowsProse(t *testing.T) {
-	s := &stuckDetector{}
+	s := &agentrun.Detector{}
 	// Distinct sentences, well past the byte volume that trips a repeat.
 	for i := range 400 {
 		text := strings.Repeat("x", i%37) + " unique sentence number " + strings.Repeat("y", i%29) + ". "
-		if stuck, detail := s.observeOutput(text); stuck {
+		if stuck, detail := s.ObserveOutput(text); stuck {
 			t.Fatalf("non-repeating output tripped the detector at chunk %d: %s", i, detail)
 		}
 	}
@@ -47,34 +48,22 @@ func TestStuckDetector_ObserveOutput_AllowsProse(t *testing.T) {
 
 func TestStuckDetector_ObserveOutput_IgnoresShortPeriods(t *testing.T) {
 	// A horizontal rule is periodic with period 1; it must not count.
-	s := &stuckDetector{}
+	s := &agentrun.Detector{}
 	for range 40 {
-		if stuck, _ := s.observeOutput(strings.Repeat("-", 80) + "\n"); stuck {
+		if stuck, _ := s.ObserveOutput(strings.Repeat("-", 80) + "\n"); stuck {
 			t.Fatal("a run of dashes must not be treated as a repetition loop")
 		}
 	}
 }
 
-func TestToolFingerprint_IgnoresPagination(t *testing.T) {
-	base := map[string]any{"file_path": "/repo/chat.go"}
-	paged := map[string]any{"file_path": "/repo/chat.go", "offset": 230, "limit": 40}
-	if toolFingerprint("read", base) != toolFingerprint("read", paged) {
-		t.Error("pagination args must not change the fingerprint")
-	}
-	other := map[string]any{"file_path": "/repo/other.go", "offset": 230, "limit": 40}
-	if toolFingerprint("read", paged) == toolFingerprint("read", other) {
-		t.Error("a different file must change the fingerprint")
-	}
-}
-
 func TestStuckDetector_Observe_TripsOnPagedRereads(t *testing.T) {
-	s := &stuckDetector{}
+	s := &agentrun.Detector{}
 	var stuck bool
-	for i := range maxRepeatToolCalls {
-		stuck, _ = s.observe("c", "read", map[string]any{"file_path": "/repo/chat.go", "offset": i * 40})
+	for i := range agentrun.MaxRepeatToolCalls {
+		stuck, _ = s.Observe("c", "read", map[string]any{"file_path": "/repo/chat.go", "offset": i * 40})
 	}
 	if !stuck {
-		t.Fatalf("re-reading one file %d times must trip the detector", maxRepeatToolCalls)
+		t.Fatalf("re-reading one file %d times must trip the detector", agentrun.MaxRepeatToolCalls)
 	}
 }
 
@@ -239,10 +228,14 @@ func TestRunAgentLoop_WarnsOnTruncatedTurn(t *testing.T) {
 		t.Fatal("runAgentLoop did not terminate")
 	}
 
-	if len(warnings) != 1 {
-		t.Fatalf("got %d truncation warnings, want exactly 1: %v", len(warnings), warnings)
+	// The run session continues a truncated reply once and says so, then
+	// stops with a second note when it is cut off again.
+	if len(warnings) != 2 {
+		t.Fatalf("got %d truncation warnings, want 2 (continue, then stop): %v", len(warnings), warnings)
 	}
-	if !strings.Contains(warnings[0], "truncated") {
-		t.Errorf("warning = %q, want it to say the reply was truncated", warnings[0])
+	for _, w := range warnings {
+		if !strings.Contains(w, "cut off at the output limit") {
+			t.Errorf("warning = %q, want it to say the reply was cut off", w)
+		}
 	}
 }
