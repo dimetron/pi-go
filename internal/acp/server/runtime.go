@@ -6,27 +6,26 @@ import (
 	"iter"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 
 	acp "github.com/coder/acp-go-sdk"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
-	"google.golang.org/adk/v2/agent/llmagent"
 	adkmodel "google.golang.org/adk/v2/model"
 	adksession "google.golang.org/adk/v2/session"
 	adktool "google.golang.org/adk/v2/tool"
 
 	"github.com/dimetron/pi-go/internal/acp/server/adapter"
 	piagent "github.com/dimetron/pi-go/internal/agent"
+	"github.com/dimetron/pi-go/internal/appinit"
 	"github.com/dimetron/pi-go/internal/autocompact"
 	"github.com/dimetron/pi-go/internal/config"
 	"github.com/dimetron/pi-go/internal/ctxwindow"
-	"github.com/dimetron/pi-go/internal/extension"
 	"github.com/dimetron/pi-go/internal/gitroot"
 	"github.com/dimetron/pi-go/internal/guardrail"
 	"github.com/dimetron/pi-go/internal/lsp"
+	"github.com/dimetron/pi-go/internal/memory"
 	"github.com/dimetron/pi-go/internal/otel"
 	"github.com/dimetron/pi-go/internal/provider"
 	pisession "github.com/dimetron/pi-go/internal/session"
@@ -184,7 +183,7 @@ func initPiSessionState(ctx context.Context, rt RuntimeConfig, turn PromptTurn) 
 		return nil, err
 	}
 
-	res, err := buildSessionResources(rt, cfg, turn, cwd, providerName, span)
+	res, err := buildSessionResources(ctx, rt, cfg, turn, cwd, providerName, llm, span)
 	if err != nil {
 		return nil, err
 	}
@@ -193,15 +192,16 @@ func initPiSessionState(ctx context.Context, rt RuntimeConfig, turn PromptTurn) 
 
 	ag, err := piagent.New(piagent.Config{
 		Model:                llm,
-		Tools:                res.coreTools,
-		Toolsets:             buildToolsetsFromCfg(cfg, rt.KagentTools),
+		Tools:                res.runtime.Tools,
+		Toolsets:             res.runtime.Toolsets,
 		Instruction:          instruction,
 		SessionService:       rt.SessionService,
 		WorkingDir:           cwd,
 		Version:              rt.Version,
-		BeforeToolCallbacks:  res.beforeCBs,
-		AfterToolCallbacks:   res.afterCBs,
-		BeforeModelCallbacks: res.beforeModelCBs,
+		BeforeToolCallbacks:  res.runtime.BeforeTool,
+		AfterToolCallbacks:   res.runtime.AfterTool,
+		BeforeModelCallbacks: res.runtime.BeforeModel,
+		AfterModelCallbacks:  res.runtime.AfterModel,
 	})
 	if err != nil {
 		res.cleanup()
@@ -214,8 +214,9 @@ func initPiSessionState(ctx context.Context, rt RuntimeConfig, turn PromptTurn) 
 		return nil, err
 	}
 	span.SetAttributes(attribute.Bool("session.resumed", resumed))
+	res.memory.arm(ctx, sessionID)
 
-	installAutoCompact(ctx, rt, cfg, ag, llm, tokenTracker)
+	installAutoCompact(ctx, rt, cfg, ag, llm, tokenTracker, res.runtime.Deduper)
 
 	return &piSessionState{
 		agent:       ag,
@@ -245,11 +246,13 @@ func installAutoCompact(
 	ag *piagent.Agent,
 	llm adkmodel.LLM,
 	tracker *guardrail.Tracker,
+	deduper *tools.ResultDeduper,
 ) {
 	svc, _ := rt.SessionService.(*pisession.FileService)
 	hook := autocompact.BuildHook(autocompact.Deps{
 		SessionSvc:    svc,
 		Tracker:       tracker,
+		Deduper:       deduper,
 		Cfg:           autocompact.ConfigFrom(cfg),
 		SummarizerLLM: llm,
 		// No session logger on this path, and stdout belongs to the ACP wire
@@ -417,105 +420,105 @@ func resolveSessionProvider(cfg config.Config, flagBaseURL, modelName, providerN
 	return info, baseURL, nil
 }
 
-// sessionResources holds the tools and callbacks a session runs with, plus the
-// cleanup that releases the sandbox, orchestrator and LSP manager behind them.
+// sessionResources holds what a session's agent is built from, plus the cleanup
+// that releases the sandbox, orchestrator, LSP manager and memory behind it.
 type sessionResources struct {
-	coreTools      []adktool.Tool
-	beforeCBs      []llmagent.BeforeToolCallback
-	afterCBs       []llmagent.AfterToolCallback
-	beforeModelCBs []llmagent.BeforeModelCallback
-	proxy          *streamProxy
-	bashSup        *tools.BashSupervisor
-	cleanup        func()
+	runtime *appinit.Runtime
+	proxy   *streamProxy
+	bashSup *tools.BashSupervisor
+	// memory arms observation recording once the session id is known.
+	memory  *sessionMemory
+	cleanup func()
 }
 
-// buildSessionResources opens the sandbox and starts the subagent orchestrator
-// and LSP manager, assembling the tool set and callbacks around them. On
-// failure it releases whatever it had already opened.
-func buildSessionResources(rt RuntimeConfig, cfg config.Config, turn PromptTurn, cwd, providerName string, span trace.Span) (*sessionResources, error) {
+// sessionMemory is the observation memory of one ACP session.
+type sessionMemory struct {
+	store     memory.Store
+	worker    *memory.Worker
+	recorder  *appinit.MemoryRecorder
+	sessionID string
+	project   string
+}
+
+// arm starts recording under sessionID. A session without memory is a no-op.
+func (m *sessionMemory) arm(ctx context.Context, sessionID string) {
+	if m == nil || m.store == nil {
+		return
+	}
+	appinit.ArmMemorySession(ctx, m.store, sessionID, m.project, &m.sessionID)
+	m.recorder.SetReady(sessionID, m.worker)
+}
+
+// buildSessionResources opens the sandbox and starts the subagent orchestrator,
+// LSP manager and memory, then hands them to appinit.Build, the same
+// composition root the CLI and TUI use. On failure it releases whatever it had
+// already opened.
+func buildSessionResources(ctx context.Context, rt RuntimeConfig, cfg config.Config, turn PromptTurn, cwd, providerName string, llm adkmodel.LLM, span trace.Span) (*sessionResources, error) {
 	sandboxRoot := cwd
 	if rt.SandboxRootFunc != nil {
 		sandboxRoot = rt.SandboxRootFunc(turn)
 	}
 
-	sandbox, err := tools.NewSandbox(sandboxRoot, os.Getenv("PI_WORKTREE_ROOT"))
+	sandbox, _, err := appinit.NewSandbox(sandboxRoot, os.Getenv("PI_WORKTREE_ROOT"))
 	if err != nil {
-		return nil, fmt.Errorf("creating sandbox: %w", err)
+		return nil, err
 	}
 	span.SetAttributes(attribute.String("session.sandbox_root", sandbox.Dir()))
-	if home, hErr := os.UserHomeDir(); hErr == nil {
-		_ = sandbox.AddExtraDir(filepath.Join(home, ".pi-go"), tools.WithProtected(tools.PiHomeProtected()...))
-	}
 
 	bashSup := tools.NewBashSupervisor()
-	coreTools, err := tools.CoreTools(sandbox, tools.WithBashSupervisor(bashSup))
-	if err != nil {
-		_ = sandbox.Close()
-		return nil, fmt.Errorf("creating core tools: %w", err)
-	}
-	bashCtlTools, err := tools.BashControlTools(bashSup)
-	if err != nil {
-		_ = sandbox.Close()
-		return nil, fmt.Errorf("creating bash control tools: %w", err)
-	}
-	coreTools = append(coreTools, bashCtlTools...)
-
 	orch := newSessionOrchestrator(rt, cfg, cwd)
 	lspMgr := lsp.NewManager(nil)
+
+	res := &sessionResources{bashSup: bashSup, memory: &sessionMemory{project: cwd}}
+	closeMemory := func() {}
 	cleanup := func() {
 		// Backgrounded commands outlive the turn by design, so the session
 		// teardown is the only thing that will ever reap them.
 		bashSup.KillAll()
 		lspMgr.Shutdown()
 		orch.Shutdown()
+		closeMemory()
 		_ = sandbox.Close()
 	}
+	res.cleanup = cleanup
 
-	agentTools, err := tools.AgentTools(orch, func(agentID, eventType, content string) {})
-	if err != nil {
-		cleanup()
-		return nil, fmt.Errorf("creating agent tools: %w", err)
+	// Memory is best-effort; the summary at close reads the session id the
+	// first turn arms. The worker outlives the turn that created it, so it must
+	// not inherit that turn's cancellation.
+	store, worker, closer := appinit.OpenMemory(context.WithoutCancel(ctx), cfg, false, orch, llm, &res.memory.sessionID, cwd)
+	closeMemory = closer
+	if store != nil {
+		res.memory.store, res.memory.worker = store, worker
+		res.memory.recorder = appinit.NewMemoryRecorder(cfg, cwd)
 	}
-	coreTools = append(coreTools, agentTools...)
-
-	lspTools, err := tools.LSPTools(lspMgr, sandbox)
-	if err != nil {
-		cleanup()
-		return nil, fmt.Errorf("creating LSP tools: %w", err)
-	}
-	coreTools = append(coreTools, lspTools...)
-
-	hooks := convertHooks(cfg.Hooks)
-	beforeCBs := extension.BuildBeforeToolCallbacks(hooks)
-	afterCBs := extension.BuildAfterToolCallbacks(hooks)
 
 	// The streamProxy is set to the current turn's stream before each RunStreaming
 	// call, so tool-call events reach the active ACP peer even though the agent
 	// instance is shared across turns.
 	proxy := &streamProxy{}
-	toolBefore, toolAfter := extension.BuildToolCallCallbacks(proxy)
-	beforeCBs = append(beforeCBs, toolBefore...)
-	afterCBs = append(afterCBs, toolAfter...)
-	afterCBs = append(afterCBs, lsp.BuildLSPAfterToolCallback(lspMgr))
+	res.proxy = proxy
 
-	// Inject image bytes (screenshots) as visible InlineData parts for the model.
-	beforeModelCBs := []llmagent.BeforeModelCallback{
-		extension.BuildReadImageCallback(sandbox, providerName),
+	built, err := appinit.Build(appinit.Options{
+		Config:         cfg,
+		Provider:       providerName,
+		Sandbox:        sandbox,
+		BashSup:        bashSup,
+		Orchestrator:   orch,
+		AgentEvent:     func(agentID, eventType, content string) {},
+		LSP:            lspMgr,
+		LSPMode:        tools.LSPMin,
+		MemoryStore:    res.memory.store,
+		MemoryRecorder: res.memory.recorder,
+		ToolReporter:   proxy,
+		Toolsets:       buildToolsetsFromCfg(cfg, rt.KagentTools),
+		Warn:           func(format string, args ...any) { slog.Warn(fmt.Sprintf(format, args...)) },
+	})
+	if err != nil {
+		cleanup()
+		return nil, err
 	}
-
-	// Fold the after-tool chain into the single callback ADK runs. ADK's
-	// Flow.invokeAfterToolCallbacks returns at the first callback that yields a
-	// non-nil result, and every callback above returns the result map, so passing
-	// the slice ran only the first entry and skipped the LSP after-hook.
-	return &sessionResources{
-		coreTools:      coreTools,
-		beforeCBs:      beforeCBs,
-		afterCBs:       extension.ComposeAfterToolChain(afterCBs),
-		beforeModelCBs: beforeModelCBs,
-		proxy:          proxy,
-		bashSup:        bashSup,
-		cleanup:        cleanup,
-	}, nil
+	res.runtime = built
+	return res, nil
 }
 
 // newSessionOrchestrator starts the subagent orchestrator for cwd. Agent
@@ -597,19 +600,6 @@ func mergeExtraHeaders(cfgHeaders map[string]string, cliHeaders []string) map[st
 	return merged
 }
 
-func convertHooks(cfgHooks []config.HookConfig) []extension.HookConfig {
-	hooks := make([]extension.HookConfig, len(cfgHooks))
-	for i, h := range cfgHooks {
-		hooks[i] = extension.HookConfig{
-			Event:   h.Event,
-			Command: h.Command,
-			Tools:   h.Tools,
-			Timeout: h.Timeout,
-		}
-	}
-	return hooks
-}
-
 // buildToolsetsFromCfg assembles the toolsets an ACP session exposes: the
 // configured MCP servers, the llms.txt documentation sources that back
 // fetch_docs, and — when the session is a kagent harness — the kagent control
@@ -626,7 +616,7 @@ func convertHooks(cfgHooks []config.HookConfig) []extension.HookConfig {
 // has no controller to talk to. Gating on KAGENT_API_URL alone would hand an
 // editor session tools that only work inside a cluster.
 func buildToolsetsFromCfg(cfg config.Config, kagent bool) []adktool.Toolset {
-	toolsets := buildMCPToolsetsFromCfg(cfg)
+	toolsets := appinit.BuildToolsets(cfg)
 	if kagent {
 		// The servers an AgentTemplate declares are compiled by the controller
 		// into KAGENT_CONFIG_JSON, never into the Harness spec, so a harness
@@ -634,9 +624,6 @@ func buildToolsetsFromCfg(cfg config.Config, kagent bool) []adktool.Toolset {
 		// what makes "tools: [mcp: ...]" in a template actually reach the
 		// model.
 		toolsets = append(toolsets, kagentMCPToolsetsFromEnv(os.Getenv)...)
-	}
-	if llms := cfg.LLMSSources(); llms != nil {
-		toolsets = append(toolsets, tools.NewLLMSCachedToolset(llms))
 	}
 	if kagent {
 		// NewKagentToolset returns nil when no controller URL is known, so a
@@ -646,28 +633,6 @@ func buildToolsetsFromCfg(cfg config.Config, kagent bool) []adktool.Toolset {
 		}
 	}
 	return toolsets
-}
-
-// buildMCPToolsetsFromCfg converts cfg.MCP servers into resilient ADK toolsets
-// so the ACP server exposes the same MCP tools that the TUI/interactive paths
-// already use. A nil return means no MCP servers are configured.
-func buildMCPToolsetsFromCfg(cfg config.Config) []adktool.Toolset {
-	if cfg.MCP == nil || len(cfg.MCP.Servers) == 0 {
-		return nil
-	}
-	servers := make([]extension.MCPServerConfig, len(cfg.MCP.Servers))
-	for i, s := range cfg.MCP.Servers {
-		servers[i] = extension.MCPServerConfig{
-			Name:    s.Name,
-			Command: s.Command,
-			Args:    s.Args,
-			URL:     s.URL,
-			Headers: s.Headers,
-			OAuth:   s.OAuth,
-		}
-	}
-	ts, _ := extension.BuildMCPToolsets(servers)
-	return ts
 }
 
 // detectGitRoot returns the repository root containing dir. Inside a linked

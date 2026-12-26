@@ -17,13 +17,12 @@ import (
 	"sync"
 	"time"
 
-	adkagent "google.golang.org/adk/v2/agent"
-	"google.golang.org/adk/v2/agent/llmagent"
 	adkmodel "google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/session"
 	adktool "google.golang.org/adk/v2/tool"
 
 	"github.com/dimetron/pi-go/internal/agent"
+	"github.com/dimetron/pi-go/internal/appinit"
 	"github.com/dimetron/pi-go/internal/autocompact"
 	"github.com/dimetron/pi-go/internal/config"
 	"github.com/dimetron/pi-go/internal/ctxwindow"
@@ -719,36 +718,22 @@ func runRoot(cmd *cobra.Command, args []string) error {
 
 type nonInteractiveRuntime struct {
 	sandbox      *tools.Sandbox
-	coreTools    []adktool.Tool
 	orch         *subagent.Orchestrator
 	agentEventCh chan tui.AgentSubEvent
+	agentEventCB tools.AgentEventCallback
 	bashSup      *tools.BashSupervisor
 }
 
 func initNonInteractiveRuntime(ctx context.Context, cfg *config.Config, cwd, sandboxRoot, worktreeDir string) (*nonInteractiveRuntime, error) {
-	sandbox, err := tools.NewSandbox(sandboxRoot, worktreeDir)
+	sandbox, warn, err := appinit.NewSandbox(sandboxRoot, worktreeDir)
 	if err != nil {
-		return nil, fmt.Errorf("creating sandbox: %w", err)
+		return nil, err
 	}
-
-	if home, hErr := os.UserHomeDir(); hErr == nil {
-		if aErr := sandbox.AddExtraDir(filepath.Join(home, ".pi-go"), tools.WithProtected(tools.PiHomeProtected()...)); aErr != nil {
-			fmt.Fprintf(os.Stderr, "pi-go: warning: could not add ~/.pi-go to sandbox: %v\n", aErr)
-		}
+	if warn != nil {
+		fmt.Fprintf(os.Stderr, "pi-go: warning: %v\n", warn)
 	}
 
 	bashSup := tools.NewBashSupervisor()
-	coreTools, err := tools.CoreTools(sandbox, coreToolOptions(bashSup)...)
-	if err != nil {
-		_ = sandbox.Close()
-		return nil, fmt.Errorf("creating core tools: %w", err)
-	}
-	bashCtlTools, err := tools.BashControlTools(bashSup)
-	if err != nil {
-		_ = sandbox.Close()
-		return nil, fmt.Errorf("creating bash control tools: %w", err)
-	}
-	coreTools = append(coreTools, bashCtlTools...)
 
 	repoRoot := detectGitRoot(ctx, cwd)
 	discovery, err := subagent.DiscoverAgents(cwd, subagent.ScopeBoth)
@@ -769,23 +754,15 @@ func initNonInteractiveRuntime(ctx context.Context, cfg *config.Config, cwd, san
 		default:
 		}
 	}
-	agentTools, err := tools.AgentTools(orch, agentEventCB)
-	if err != nil {
-		orch.Shutdown()
-		_ = sandbox.Close()
-		return nil, fmt.Errorf("creating agent tools: %w", err)
-	}
-	coreTools = append(coreTools, agentTools...)
-
 	bashSup.SetSink(func(execID, kind, content string) {
 		agentEventCB(execID, tui.BashEventKind(kind), content)
 	})
 
 	return &nonInteractiveRuntime{
 		sandbox:      sandbox,
-		coreTools:    coreTools,
 		orch:         orch,
 		agentEventCh: agentEventCh,
+		agentEventCB: agentEventCB,
 		bashSup:      bashSup,
 	}, nil
 }
@@ -823,7 +800,6 @@ func runNonInteractive(
 	}
 	defer runtime.close()
 
-	coreTools := runtime.coreTools
 	orch := runtime.orch
 
 	// memSessionID is only known once the session is created below; both the
@@ -834,63 +810,50 @@ func runNonInteractive(
 	memStore, memWorker, closeMemory := setupMemory(parentCtx, cfg, orch, llm, &memSessionID, cwd)
 	defer closeMemory()
 
-	coreTools = appendNonInteractiveMemoryTools(coreTools, memStore)
-
 	palaceTools, palaceContext, closePalace := setupPalace(cfg, memWorker)
 	defer closePalace()
-	coreTools = append(coreTools, palaceTools...)
 
 	instruction := buildNonInteractiveInstruction(palaceContext)
 
-	hooks := convertHooks(cfg.Hooks)
-	beforeCBs := extension.BuildBeforeToolCallbacks(hooks)
-	afterCBs := extension.BuildAfterToolCallbacks(hooks)
-
-	tracingBefore, tracingAfter := extension.BuildTracingCallbacks()
-	beforeCBs = append(beforeCBs, tracingBefore...)
-	afterCBs = append(afterCBs, tracingAfter...)
-	llmBefore, llmAfter := extension.BuildLLMTracingCallbacks(info.Provider)
-	llmBefore = append(llmBefore, extension.BuildReadImageCallback(runtime.sandbox, info.Provider))
-
 	lspMgr := lsp.NewManager(nil)
 	defer lspMgr.Shutdown()
-	// Dedup runs BEFORE the compactor, so its equality test compares the bytes
-	// the tool actually produced. Compaction is lossy: two different results can
-	// truncate to the same head, and if dedup hashed that truncated form it would
-	// report a changed file as "content is unchanged". The deduper's contract is
-	// that the model is never served stale bytes, which only holds when the hash
-	// covers the pre-compaction content.
-	resultDeduper := tools.NewResultDeduper()
-	afterCBs = append(afterCBs,
-		lsp.BuildLSPAfterToolCallback(lspMgr),
-		tools.BuildDedupCallback(resultDeduper),
-		tools.BuildCompactorCallback(compactorConfigFrom(cfg), tools.NewCompactMetrics()))
 
-	// The recorder reads memSessionID at call time, so recording starts from
+	// The recorder reads its session at call time, so recording starts from
 	// the point the session is created below.
+	var memRecorder *appinit.MemoryRecorder
 	if memWorker != nil {
-		afterCBs = append(afterCBs, memoryObservationCallback(memWorker, cfg, cwd, &memSessionID))
+		memRecorder = appinit.NewMemoryRecorder(cfg, cwd)
 	}
 
-	// Fold the whole after-tool chain into the single callback ADK runs.
-	// ADK's Flow.invokeAfterToolCallbacks returns at the first callback that
-	// yields a non-nil result, and every callback above returns the result map —
-	// so handing ADK the slice ran only the first entry and silently skipped
-	// dedup, the compactor and memory recording. Composing preserves each
-	// stage's effect while presenting ADK one callback to invoke.
-	afterCBs = extension.ComposeAfterToolChain(afterCBs)
-
 	// LSP tool declarations are billed on every request, and with no server
-	// installed every call they enable fails — so the model pays tokens for
-	// capability it cannot use. Gate on a server existing, then advertise only
-	// as much surface as the mode asks for. The after-tool callback stays wired
-	// either way; it is free when no server starts.
-	coreTools, err = appendNonInteractiveLSPTools(coreTools, lspMgr, runtime.sandbox)
+	// installed every call they enable fails, so appinit advertises them only
+	// when a server exists and only as much surface as the mode asks for. The
+	// after-tool stage stays wired either way; it is free when no server starts.
+	built, err := appinit.Build(appinit.Options{
+		Config:         cfg,
+		Provider:       info.Provider,
+		Sandbox:        runtime.sandbox,
+		BashSup:        runtime.bashSup,
+		WebSearch:      flagWebSearch,
+		Orchestrator:   orch,
+		AgentEvent:     runtime.agentEventCB,
+		LSP:            lspMgr,
+		LSPMode:        resolveLSPMode(),
+		MemoryStore:    memStore,
+		MemoryRecorder: memRecorder,
+		ExtraTools:     palaceTools,
+		Toolsets:       appinit.BuildToolsets(cfg),
+		Warn: func(format string, args ...any) {
+			fmt.Fprintf(os.Stderr, "pi-go: warning: "+format+"\n", args...)
+		},
+	})
 	if err != nil {
 		return err
 	}
-
-	allToolsets := buildToolsets(cfg)
+	coreTools, allToolsets := built.Tools, built.Toolsets
+	beforeCBs, afterCBs := built.BeforeTool, built.AfterTool
+	llmBefore, llmAfter := built.BeforeModel, built.AfterModel
+	resultDeduper := built.Deduper
 
 	loadNonInteractiveSkills(mode)
 	instruction += memoryInstructionContext(parentCtx, memStore, cfg, cwd)
@@ -988,14 +951,14 @@ func runNonInteractive(
 	orch.SetACPLogPath(filepath.Join(sessionsPath, sessionID, "acp.jsonl"))
 
 	armMemoryObservationSession(ctx, memStore, sessionID, cwd, &memSessionID)
+	if memRecorder != nil {
+		memRecorder.SetReady(sessionID, memWorker)
+	}
 
 	sessionLog.SessionStart(sessionID, llm.Name(), info.Provider, provider.BackendName(info, config.APIKeys()[info.Provider], info.BaseURL), info.BaseURL, mode)
 	return dispatchMode(ctx, mode, prompt, ag, sessionID, sessionLog, llm.Name(), cfg, tokenTracker, info.Provider)
 }
 
-// appendNonInteractiveMemoryTools adds the memory tools when a store is
-// configured. Memory is optional: a tool-construction failure is a warning and
-// the run continues without them.
 // restrictTools applies a --tools allow-list. An empty list restricts nothing.
 func restrictTools(allowlist string, core []adktool.Tool, toolsets []adktool.Toolset) ([]adktool.Tool, []adktool.Toolset) {
 	allow, restricted := tools.ParseToolAllowlist(allowlist)
@@ -1003,21 +966,6 @@ func restrictTools(allowlist string, core []adktool.Tool, toolsets []adktool.Too
 		return core, toolsets
 	}
 	return tools.FilterTools(core, allow), nil
-}
-
-func appendNonInteractiveMemoryTools(coreTools []adktool.Tool, memStore memory.Store) []adktool.Tool {
-	if memStore == nil {
-		return coreTools
-	}
-	memTools, memErr := tools.MemoryTools(memStore)
-	if memErr != nil {
-		fmt.Fprintf(os.Stderr, "pi-go: warning: memory tools disabled: %v\n", memErr)
-		return coreTools
-	}
-	if memTools != nil {
-		coreTools = append(coreTools, memTools...)
-	}
-	return coreTools
 }
 
 // buildNonInteractiveInstruction assembles the system instruction: the built-in
@@ -1031,25 +979,6 @@ func buildNonInteractiveInstruction(palaceContext string) string {
 		instruction += "\n\n## Palace Memory Context\n\n" + palaceContext
 	}
 	return instruction
-}
-
-// appendNonInteractiveLSPTools adds LSP tools only when a language server is
-// actually installed.
-//
-// LSP tool declarations are billed on every request, and with no server
-// installed every call they enable fails — so the model pays tokens for
-// capability it cannot use. Gate on a server existing, then advertise only
-// as much surface as the mode asks for. The after-tool callback stays wired
-// either way; it is free when no server starts.
-func appendNonInteractiveLSPTools(coreTools []adktool.Tool, lspMgr *lsp.Manager, sb *tools.Sandbox) ([]adktool.Tool, error) {
-	if !lspMgr.AnyAvailable() {
-		return coreTools, nil
-	}
-	lspTools, lspErr := tools.LSPToolsFor(lspMgr, sb, resolveLSPMode())
-	if lspErr != nil {
-		return nil, fmt.Errorf("creating LSP tools: %w", lspErr)
-	}
-	return append(coreTools, lspTools...), nil
 }
 
 // openSessionService opens the on-disk session store, returning both the
@@ -1070,16 +999,7 @@ func openSessionService() (string, *pisession.FileService, error) {
 // session ID the observation callback records under. Until memSessionID is set
 // the callback is inert, so this is what arms it.
 func armMemoryObservationSession(ctx context.Context, memStore memory.Store, sessionID, project string, memSessionID *string) {
-	if memStore == nil {
-		return
-	}
-	*memSessionID = sessionID
-	_ = memStore.CreateSession(ctx, &memory.Session{
-		SessionID: sessionID,
-		Project:   project,
-		StartedAt: time.Now(),
-		Status:    "active",
-	})
+	appinit.ArmMemorySession(ctx, memStore, sessionID, project, memSessionID)
 }
 
 // loadNonInteractiveSkills loads the skill set and reports what it found.
@@ -1276,133 +1196,10 @@ func palaceIsEnabled(cfg config.Config) bool {
 	return !flagMemoryOff && (cfg.Palace == nil || cfg.Palace.Enabled == nil || *cfg.Palace.Enabled)
 }
 
-// coreToolOptions builds the CoreTools options every entry point shares, so a
-// new opt-in gate is wired once rather than at each construction site
-// (interactive, print/JSON, ACP and the eval inventory).
-//
-// Only the flag is read here. PI_WEB_SEARCH is read inside tools.CoreTools
-// instead, because internal/acp/server builds the same tool set and cannot
-// import this package — a gate that lived only here would leave ACP without the
-// tool its session asked for.
-func coreToolOptions(sup *tools.BashSupervisor) []tools.CoreOption {
-	opts := []tools.CoreOption{tools.WithBashSupervisor(sup)}
-	if flagWebSearch {
-		opts = append(opts, tools.WithWebSearch())
-	}
-	return opts
-}
-
-// setupMemory opens the observation store and starts its background worker.
-// Memory is best-effort: every failure downgrades to "no memory" with a
-// warning, and the returned closer is always safe to defer.
-//
-// On close it drains the worker, then writes one session summary for sessionID
-// and closes the store. The order is load-bearing: draining is what moves the
-// session's queued tool calls into the store, so a summary read before it would
-// describe a prefix of the session — which reads as complete and is the hardest
-// kind of wrong to notice. The store must therefore outlive the summary.
-//
-// llm writes the summary. A nil model, or an empty sessionID, skips the summary
-// and only drains: an embedder or a subagent may have no session to summarize,
-// and a summary is worth less than a clean shutdown. project is the key the
-// summary is filed under, matching the one observations were recorded with.
-//
-// sessionID is read through a pointer because the session is created after this
-// call — the closer runs at exit, by which point it is set.
+// setupMemory opens the observation store and starts its worker; see
+// appinit.OpenMemory for the shutdown ordering it guarantees.
 func setupMemory(ctx context.Context, cfg config.Config, orch *subagent.Orchestrator, llm adkmodel.LLM, sessionID *string, project string) (memory.Store, *memory.Worker, func()) {
-	noop := func() {}
-	if !memoryEnabled(cfg) {
-		return nil, nil, noop
-	}
-
-	memCfg := deferredMemoryConfig(cfg)
-	dbPath := memCfg.DBPath
-	if dbPath == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			dbPath = filepath.Join(home, ".pi-go", "memory", "claude-mem.db")
-		}
-	}
-
-	memDB, err := memory.OpenDB(dbPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "pi-go: warning: memory system disabled: %v\n", err)
-		return nil, nil, noop
-	}
-
-	compressorName, known := cfg.ResolveCompressor()
-	if !known {
-		slog.Warn("memory: unknown compressor in config, using default",
-			"configured", cfg.Memory.Compressor, "using", compressorName)
-	}
-
-	store := memory.NewSQLiteStore(memDB)
-	worker := memory.NewWorker(store, memory.NewCompressor(compressorName, orch), memCfg.MaxPending)
-	worker.Start(ctx)
-
-	summarizer := memory.NewSessionSummarizer(store, llm)
-
-	return store, worker, func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), memoryDrainTimeout)
-		drainErr := worker.Shutdown(shutdownCtx)
-		cancel()
-
-		summarizeSessionAfterDrain(summarizeParams{
-			store:      store,
-			summarizer: summarizer,
-			sessionID:  derefString(sessionID),
-			project:    project,
-			log:        slog.Default(),
-		}, drainErr, llm != nil)
-
-		_ = store.Close()
-	}
-}
-
-// summarizeParams bundles the inputs to summarizeSessionAfterDrain.
-type summarizeParams struct {
-	store      memory.Store
-	summarizer *memory.SessionSummarizer
-	sessionID  string
-	project    string
-	log        *slog.Logger
-}
-
-// derefString reads a string through a pointer, treating nil as empty. The
-// session ID is unknown when the memory subsystem is wired and known by the
-// time its closer runs, so the closer reads it through a pointer.
-func derefString(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
-}
-
-// summarizeSessionAfterDrain writes the end-of-session summary, but only when
-// the worker drained cleanly.
-//
-// A drain timeout means the worker may still be storing, so a summary taken now
-// would describe a prefix of the session and read as complete. That is reported
-// and skipped.
-func summarizeSessionAfterDrain(p summarizeParams, drainErr error, modelAvailable bool) {
-	if drainErr != nil {
-		p.log.Warn("memory: drain timed out; skipping session summary",
-			"error", drainErr, "budget", memoryDrainTimeout)
-		return
-	}
-	if !modelAvailable || p.sessionID == "" {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), sessionSummaryTimeout)
-	defer cancel()
-	if err := p.summarizer.SummarizeSession(ctx, p.sessionID, p.project); err != nil {
-		// Best-effort: a session with no observations, or a provider that did
-		// not answer inside the budget, must not fail the shutdown that follows.
-		p.log.Warn("memory: session summary failed",
-			"session", p.sessionID, "error", err)
-		return
-	}
-	p.log.Info("memory: session summary written", "session", p.sessionID)
+	return appinit.OpenMemory(ctx, cfg, flagMemoryOff, orch, llm, sessionID, project)
 }
 
 // resolveLSPMode turns the --lsp flag into a mode, warning once on a value it
@@ -1495,72 +1292,13 @@ func setupPalace(cfg config.Config, memWorker *memory.Worker) ([]adktool.Tool, s
 // compactorConfigFrom overlays the configured compactor settings on the
 // defaults, ignoring zero values so an unset field keeps its default.
 func compactorConfigFrom(cfg config.Config) tools.CompactorConfig {
-	compactorCfg := tools.DefaultCompactorConfig()
-	if cfg.Compactor == nil {
-		return compactorCfg
-	}
-	if cfg.Compactor.Enabled != nil {
-		compactorCfg.Enabled = *cfg.Compactor.Enabled
-	}
-	if cfg.Compactor.SourceCodeFiltering != "" {
-		compactorCfg.SourceCodeFiltering = cfg.Compactor.SourceCodeFiltering
-	}
-	if cfg.Compactor.MaxChars > 0 {
-		compactorCfg.MaxChars = cfg.Compactor.MaxChars
-	}
-	if cfg.Compactor.MaxLines > 0 {
-		compactorCfg.MaxLines = cfg.Compactor.MaxLines
-	}
-	return compactorCfg
-}
-
-// memoryObservationCallback records each successful tool call as a raw
-// observation. sessionID is read through the pointer because the session is
-// only created after the callbacks are wired.
-func memoryObservationCallback(worker *memory.Worker, cfg config.Config, project string, sessionID *string) llmagent.AfterToolCallback {
-	var excluded map[string]bool
-	if cfg.Memory != nil && len(cfg.Memory.ExcludedTools) > 0 {
-		excluded = make(map[string]bool, len(cfg.Memory.ExcludedTools))
-		for _, name := range cfg.Memory.ExcludedTools {
-			excluded[name] = true
-		}
-	}
-
-	return func(_ adkagent.Context, t adktool.Tool, args, result map[string]any, toolErr error) (map[string]any, error) {
-		if toolErr != nil || *sessionID == "" {
-			return result, nil
-		}
-		name := t.Name()
-		if excluded[name] {
-			return result, nil
-		}
-		worker.Enqueue(memory.RawObservation{
-			SessionID:  *sessionID,
-			Project:    project,
-			ToolName:   name,
-			ToolInput:  args,
-			ToolOutput: result,
-			Timestamp:  time.Now(),
-		})
-		return result, nil
-	}
+	return appinit.CompactorConfigFrom(cfg)
 }
 
 // buildToolsets assembles the external toolsets — MCP servers and A2A agents —
 // configured for this run.
 func buildToolsets(cfg config.Config) []adktool.Toolset {
-	var toolsets []adktool.Toolset
-	if servers := buildMCPServerConfigs(cfg); len(servers) > 0 {
-		mcpToolsets, _ := extension.BuildMCPToolsets(servers)
-		toolsets = append(toolsets, mcpToolsets...)
-	}
-	if cfg.A2A != nil && len(cfg.A2A.Agents) > 0 {
-		toolsets = append(toolsets, tools.NewA2AToolset(cfg.A2A))
-	}
-	if llms := cfg.LLMSSources(); llms != nil {
-		toolsets = append(toolsets, tools.NewLLMSCachedToolset(llms))
-	}
-	return toolsets
+	return appinit.BuildToolsets(cfg)
 }
 
 // providerEnvVar delegates to the provider package so the CLI and the public
@@ -2112,16 +1850,7 @@ func applyTransportOptions(opts *provider.LLMOptions, cfg config.Config, info pr
 
 // convertHooks converts config.HookConfig to extension.HookConfig.
 func convertHooks(cfgHooks []config.HookConfig) []extension.HookConfig {
-	hooks := make([]extension.HookConfig, len(cfgHooks))
-	for i, h := range cfgHooks {
-		hooks[i] = extension.HookConfig{
-			Event:   h.Event,
-			Command: h.Command,
-			Tools:   h.Tools,
-			Timeout: h.Timeout,
-		}
-	}
-	return hooks
+	return appinit.ConvertHooks(cfgHooks)
 }
 
 // gitCmdTimeout bounds every git subprocess call spawned during init so a
@@ -2140,16 +1869,7 @@ const gitCmdTimeout = 5 * time.Second
 // A timeout here is not fatal but it does suppress the summary, so it is also
 // the point at which the session stops being described rather than just
 // recorded.
-const memoryDrainTimeout = 60 * time.Second
-
-// sessionSummaryTimeout bounds the end-of-session summary: one model call.
-//
-// It gets its own budget rather than sharing the drain's, because a summary is
-// work that has not started when the drain finishes. It is a hard bound and not
-// an open wait — this runs on the exit path, so a provider that never answers
-// must not hold the process open. A summary that overruns is logged and
-// abandoned; the observations it would have described are already stored.
-const sessionSummaryTimeout = 20 * time.Second
+const memoryDrainTimeout = appinit.MemoryDrainTimeout
 
 // detectGitRoot returns the git repository root for the given directory,
 // or empty string if not inside a git repo.

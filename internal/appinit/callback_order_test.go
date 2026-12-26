@@ -1,4 +1,4 @@
-package cli
+package appinit
 
 import (
 	"context"
@@ -27,7 +27,7 @@ func (n *namedToolStub) IsLongRunning() bool { return false }
 
 var _ adktool.Tool = (*namedToolStub)(nil)
 
-// TestDeferredCallbacks_DedupSeesPreCompactionBytes is the integration guard for
+// TestCallbacks_DedupSeesPreCompactionBytes is the integration guard for
 // the callback order. It drives the real assembled chain over two results that
 // differ only beyond the compaction cap, and asserts the model is NOT told the
 // second is unchanged.
@@ -37,30 +37,19 @@ var _ adktool.Tool = (*namedToolStub)(nil)
 // it sees identical bytes and replaces the second result with "content is
 // unchanged" — telling the model a file it changed did not change.
 func TestDeferredCallbacks_DedupSeesPreCompactionBytes(t *testing.T) {
-	resetGlobalFlags(t)
-	sandbox, err := tools.NewSandbox(t.TempDir())
+	sandbox, err := tools.NewSandbox(t.TempDir(), "")
 	if err != nil {
 		t.Fatalf("NewSandbox: %v", err)
 	}
 	t.Cleanup(func() { _ = sandbox.Close() })
 
-	base := buildDeferredCallbacks(config.Config{}, "anthropic", sandbox, nil, nil)
+	base := BuildCallbacks(CallbackOptions{Config: config.Config{}, Provider: "anthropic", Sandbox: sandbox})
 	tool := &namedToolStub{name: "git-file-diff"}
 	args := map[string]any{"file": "big.go"}
 
 	// Long shared head (so the compacted result clears the dedup size floor),
 	// then 4000 lines that differ between the two calls and sit past the cap.
-	mkDiff := func(tag string) map[string]any {
-		var b strings.Builder
-		b.WriteString("diff --git a/big.go b/big.go\n--- a/big.go\n+++ b/big.go\n@@ -1,9000 +1,9000 @@\n")
-		for i := 0; i < 300; i++ {
-			b.WriteString("-shared line padded with body to add bytes\n+shared line padded with body to add bytes\n")
-		}
-		for i := 0; i < 4000; i++ {
-			b.WriteString("-" + tag + " line\n+" + tag + " line\n")
-		}
-		return map[string]any{"file": "big.go", "diff": b.String(), "lines_added": 4300}
-	}
+	mkDiff := bigDiff
 
 	// Run the chain exactly as ADK does. Flow.invokeAfterToolCallbacks
 	// (adk v2.4.0 internal/llminternal/base_flow.go:1436) returns at the FIRST
@@ -68,16 +57,16 @@ func TestDeferredCallbacks_DedupSeesPreCompactionBytes(t *testing.T) {
 	// as a single composed callback: if it were passed as a slice, every stage
 	// after the first non-nil one would be skipped — which is how dedup and the
 	// compactor were dead in production.
-	if len(base.afterTool) != 1 {
+	if len(base.AfterTool) != 1 {
 		t.Fatalf("after-tool chain has %d entries, want 1 composed callback; "+
-			"ADK would stop at the first and skip the rest", len(base.afterTool))
+			"ADK would stop at the first and skip the rest", len(base.AfterTool))
 	}
 	// A real agent.Context is required: the OTEL tracing stage reads trace state
 	// off the context and panics on nil. The composition is what makes every
 	// stage reachable, so the context must be realistic.
-	ctx := &cliToolCtx{Context: context.Background()}
+	ctx := &toolCtx{Context: context.Background()}
 	runChain := func(result map[string]any) map[string]any {
-		next, err := base.afterTool[0](ctx, tool, args, result, nil)
+		next, err := base.AfterTool[0](ctx, tool, args, result, nil)
 		if err != nil || next == nil {
 			return result // ADK keeps the tool's own result
 		}
@@ -119,60 +108,60 @@ func truncateForErr(s string, n int) string {
 	return s[:n] + "..."
 }
 
-// cliToolCtx is a minimal agent.Context. The composed chain includes the OTEL
+// toolCtx is a minimal agent.Context. The composed chain includes the OTEL
 // tracing stage, which reads trace state off the context and panics on nil, so
 // tests that drive the real chain must supply one. Only the methods the chain
 // touches are given real behavior; the rest satisfy the interface.
-type cliToolCtx struct{ context.Context }
+type toolCtx struct{ context.Context }
 
-func (c *cliToolCtx) FunctionCallID() string         { return "fc-test" }
-func (c *cliToolCtx) Actions() *session.EventActions { return nil }
-func (c *cliToolCtx) SearchMemory(context.Context, string) (*memory.SearchResponse, error) {
+func (c *toolCtx) FunctionCallID() string         { return "fc-test" }
+func (c *toolCtx) Actions() *session.EventActions { return nil }
+func (c *toolCtx) SearchMemory(context.Context, string) (*memory.SearchResponse, error) {
 	return nil, nil
 }
-func (c *cliToolCtx) ToolConfirmation() *toolconfirmation.ToolConfirmation { return nil }
-func (c *cliToolCtx) RequestConfirmation(string, any) error                { return nil }
-func (c *cliToolCtx) AgentName() string                                    { return "pi" }
-func (c *cliToolCtx) ReadonlyState() session.ReadonlyState                 { return nil }
-func (c *cliToolCtx) State() session.State                                 { return nil }
-func (c *cliToolCtx) Artifacts() agent.Artifacts                           { return nil }
-func (c *cliToolCtx) InvocationID() string                                 { return "inv-test" }
-func (c *cliToolCtx) UserContent() *genai.Content                          { return nil }
-func (c *cliToolCtx) AppName() string                                      { return "pi-go" }
-func (c *cliToolCtx) Branch() string                                       { return "" }
-func (c *cliToolCtx) SessionID() string                                    { return "s1" }
-func (c *cliToolCtx) UserID() string                                       { return "local" }
-func (c *cliToolCtx) Agent() agent.Agent                                   { return nil }
-func (c *cliToolCtx) Memory() agent.Memory                                 { return nil }
-func (c *cliToolCtx) Session() session.Session                             { return nil }
-func (c *cliToolCtx) RunConfig() *agent.RunConfig                          { return nil }
-func (c *cliToolCtx) EndInvocation()                                       {}
-func (c *cliToolCtx) Ended() bool                                          { return false }
-func (c *cliToolCtx) WithContext(ctx context.Context) agent.InvocationContext {
-	return &cliToolCtx{Context: ctx}
+func (c *toolCtx) ToolConfirmation() *toolconfirmation.ToolConfirmation { return nil }
+func (c *toolCtx) RequestConfirmation(string, any) error                { return nil }
+func (c *toolCtx) AgentName() string                                    { return "pi" }
+func (c *toolCtx) ReadonlyState() session.ReadonlyState                 { return nil }
+func (c *toolCtx) State() session.State                                 { return nil }
+func (c *toolCtx) Artifacts() agent.Artifacts                           { return nil }
+func (c *toolCtx) InvocationID() string                                 { return "inv-test" }
+func (c *toolCtx) UserContent() *genai.Content                          { return nil }
+func (c *toolCtx) AppName() string                                      { return "pi-go" }
+func (c *toolCtx) Branch() string                                       { return "" }
+func (c *toolCtx) SessionID() string                                    { return "s1" }
+func (c *toolCtx) UserID() string                                       { return "local" }
+func (c *toolCtx) Agent() agent.Agent                                   { return nil }
+func (c *toolCtx) Memory() agent.Memory                                 { return nil }
+func (c *toolCtx) Session() session.Session                             { return nil }
+func (c *toolCtx) RunConfig() *agent.RunConfig                          { return nil }
+func (c *toolCtx) EndInvocation()                                       {}
+func (c *toolCtx) Ended() bool                                          { return false }
+func (c *toolCtx) WithContext(ctx context.Context) agent.InvocationContext {
+	return &toolCtx{Context: ctx}
 }
-func (c *cliToolCtx) IsolationScope() string { return "" }
-func (c *cliToolCtx) ResumedInput(string) (any, bool) {
+func (c *toolCtx) IsolationScope() string { return "" }
+func (c *toolCtx) ResumedInput(string) (any, bool) {
 	return nil, false
 }
-func (c *cliToolCtx) WithICDelta(*agent.InvocationContextDelta) agent.InvocationContext {
+func (c *toolCtx) WithICDelta(*agent.InvocationContextDelta) agent.InvocationContext {
 	return c
 }
-func (c *cliToolCtx) Path() string                            { return "" }
-func (c *cliToolCtx) RunID() string                           { return "" }
-func (c *cliToolCtx) SubScheduler() agent.DynamicSubScheduler { return nil }
-func (c *cliToolCtx) WithAgentContext(ctx context.Context) agent.Context {
-	return &cliToolCtx{Context: ctx}
+func (c *toolCtx) Path() string                            { return "" }
+func (c *toolCtx) RunID() string                           { return "" }
+func (c *toolCtx) SubScheduler() agent.DynamicSubScheduler { return nil }
+func (c *toolCtx) WithAgentContext(ctx context.Context) agent.Context {
+	return &toolCtx{Context: ctx}
 }
-func (c *cliToolCtx) WithAgentTimeout(time.Duration) (agent.Context, context.CancelFunc) {
+func (c *toolCtx) WithAgentTimeout(time.Duration) (agent.Context, context.CancelFunc) {
 	return c, func() {}
 }
-func (c *cliToolCtx) WithAgentCancel() (agent.Context, context.CancelFunc) {
+func (c *toolCtx) WithAgentCancel() (agent.Context, context.CancelFunc) {
 	return c, func() {}
 }
-func (c *cliToolCtx) OutputForAncestors() []string { return nil }
-func (c *cliToolCtx) WithDelta(*agent.CommonContextDelta) agent.Context {
+func (c *toolCtx) OutputForAncestors() []string { return nil }
+func (c *toolCtx) WithDelta(*agent.CommonContextDelta) agent.Context {
 	return c
 }
 
-var _ agent.Context = (*cliToolCtx)(nil)
+var _ agent.Context = (*toolCtx)(nil)
