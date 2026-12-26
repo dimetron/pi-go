@@ -595,6 +595,42 @@ are skipped and a notice on stderr says so.
 For containers and CI, where the working tree is your own deployment, set
 `PI_TRUST_PROJECT=1`. Your own `~/.pi-go` files are never gated.
 
+### Permission rules
+
+The `permissions` key in `~/.pi-go/config.json` (and in a project
+`.pi-go/config.json` you have approved) lists rules that allow, ask about or
+deny tool calls:
+
+```json
+"permissions": [
+  {"effect_class": "exec",     "match": "git push*", "action": "ask"},
+  {"effect_class": "fs-write", "match": "**/.env*",  "action": "deny"}
+]
+```
+
+A rule names an `effect_class` (`fs-read`, `fs-write`, `exec`, `net`,
+`subagent`) or a single `tool`, an optional `match` and an `action`. `match` is
+compared with the call's subject: the path for file tools (`write` and `edit`
+both fall under `fs-write`), the command for `bash`, the query or URL for
+network tools, the agent name for `subagent`. Paths are made absolute and
+symlinks are resolved before matching; `**` spans directories, and matching
+ignores case on macOS and Windows. Rules apply in order, user rules then
+project rules, and the last match wins. A user `deny` is final: no project rule
+can undo it. A call no rule matches is allowed. A project's rules apply only
+once you have approved its config (see above).
+
+`ask` prompts you, one question at a time. Answering "always" saves an allow
+for that exact tool and path or command in `~/.pi-go/permissions.json`; it
+settles later `ask` rules but never overrides a `deny`. The file tools cannot
+read or write that file. Without an interactive approver an `ask` is a refusal.
+
+**Rules are a guard against mistakes, not a sandbox.** They see only what a
+tool call's arguments say. A `bash` command that redirects output
+(`echo x > .env`) writes a file no `fs-write` rule sees, and a rule on one
+command does not stop another program from doing the same thing. ACP and codex
+subagents run their own tools outside pi-go's tool layer, so these rules do not
+cover them.
+
 ### Provider base URLs
 
 Self-hosted or LAN endpoints can be declared in config instead of exported in every shell:

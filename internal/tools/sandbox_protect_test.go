@@ -19,6 +19,7 @@ func protectedFixture(t *testing.T) (sb *Sandbox, root, home string) {
 		".env":                      "KEY=secret\n",
 		".env.bak":                  "KEY=old\n",
 		"config.json":               `{"hooks":[]}`,
+		"permissions.json":          `{"rules":[]}`,
 		"xai_auth.json":             "{}",
 		"mcp-oauth/server/token":    "tok",
 		"plugins/installed.json":    "{}",
@@ -70,7 +71,7 @@ func TestSandboxProtected_RefusesEveryOperation(t *testing.T) {
 	for _, rel := range []string{
 		".env", ".env.bak", "config.json", "xai_auth.json",
 		"mcp-oauth", "mcp-oauth/server", "mcp-oauth/server/token",
-		"plugins/installed.json",
+		"plugins/installed.json", "permissions.json", "permissions.json.bak", "permissions.json.tmp",
 	} {
 		t.Run(rel, func(t *testing.T) { requireProtected(t, sb, filepath.Join(home, filepath.FromSlash(rel))) })
 	}

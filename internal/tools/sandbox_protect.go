@@ -43,7 +43,7 @@ func WithProtected(patterns ...string) ExtraDirOption {
 //
 // Two kinds of entry: credentials (a prompt-injected model could read them out)
 // and configuration pi-go loads and acts on at startup (config.json hooks and
-// MCP server commands, the plugin registry, the trust store). Editing the
+// MCP server commands, the plugin registry, the trust store, the saved permission answers). Editing the
 // second kind is persistent code execution on the next launch. The trailing "*"
 // on .env, config.json and mcp.json also covers the .bak copies pi-go writes
 // beside them, which hold the same secrets.
@@ -54,6 +54,7 @@ func PiHomeProtected() []string {
 		"mcp.json*",
 		"mcp-oauth",
 		"trust.json*",
+		"permissions.json*",
 		"auth.json*",
 		"*_auth.json*",
 		"plugins/installed.json*",
