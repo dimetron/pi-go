@@ -36,12 +36,14 @@ scripted fake OpenAI-compatible server:
 - Real model `ollama/qwen3.5:0.8b` in print/json mode: read, edit, permission
   deny (no file written). The sandbox also stopped the model's paths outside
   the project.
+- `todo` with the same model, through a local alias with a 40K context: under
+  its own name the model starts on the compact profile (window of 16K or less),
+  which does not offer `todo`. With the full tool set it called `todo` in three
+  of three runs, including `in_progress` to `completed`.
 
 ## Not verified
 
-- `todo` with the real model: the 0.8B model never called it (it printed a
-  pseudo-call). The tool itself was driven over json mode with the scripted
-  model.
+- A full-size model from a hosted provider.
 - A mid-turn Enter in the TUI steers; there is no separate "queue" gesture to
   test. "Always allow" (`a`) in the permission prompt was not driven.
 - The TUI was driven with tmux key strokes: typing right after `/` is dropped
