@@ -4,11 +4,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dimetron/pi-go/internal/provider"
+	"github.com/dimetron/pi-go/internal/toolargs"
 )
 
 func TestRejectMalformedToolArgs(t *testing.T) {
-	res, err := rejectMalformedToolArgs(nil, nil, map[string]any{provider.MalformedToolArgsKey: "arguments were not valid JSON; truncated"})
+	res, err := rejectMalformedToolArgs(nil, nil, map[string]any{toolargs.MalformedKey: "arguments were not valid JSON; truncated"})
 	if err != nil || res == nil || !strings.Contains(res["error"].(string), "truncated") {
 		t.Fatalf("res=%v err=%v, want the error returned as the tool result", res, err)
 	}

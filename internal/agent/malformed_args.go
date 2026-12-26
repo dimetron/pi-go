@@ -4,16 +4,16 @@ import (
 	adkagent "google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/tool"
 
-	"github.com/dimetron/pi-go/internal/provider"
+	"github.com/dimetron/pi-go/internal/toolargs"
 )
 
 // rejectMalformedToolArgs is the first before-tool callback of every agent. A
 // provider adapter marks a tool call whose JSON arguments did not parse (a
-// stream cut off at the output-token cap) with provider.MalformedToolArgsKey;
+// stream cut off at the output-token cap) with toolargs.MalformedKey;
 // this turns the mark into the tool's result, so the model reads the error and
 // retries instead of the tool running with no arguments.
 func rejectMalformedToolArgs(_ adkagent.Context, _ tool.Tool, args map[string]any) (map[string]any, error) {
-	if msg, ok := provider.ToolArgsError(args); ok {
+	if msg, ok := toolargs.Error(args); ok {
 		return map[string]any{"error": msg}, nil
 	}
 	return nil, nil

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dimetron/pi-go/internal/toolargs"
+
 	"github.com/anthropics/anthropic-sdk-go"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
@@ -21,7 +23,7 @@ func assertTruncatedCall(t *testing.T, fc *genai.FunctionCall) {
 	if fc == nil {
 		t.Fatal("expected a function call, got none")
 	}
-	msg, ok := ToolArgsError(fc.Args)
+	msg, ok := toolargs.Error(fc.Args)
 	if !ok {
 		t.Fatalf("args = %v, want the malformed-arguments marker", fc.Args)
 	}
