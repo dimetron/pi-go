@@ -670,8 +670,11 @@ func isKilledBySignal(err error) bool {
 	// exec.Error is returned when cmd.Wait() encounters a signal-terminated process.
 	// Check the error using errors.As for proper wrapped error handling.
 	if execErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		// ExitError with no code typically means killed by signal.
-		return !execErr.Success()
+		// ExitCode is -1 when the process was terminated by a signal. A plain
+		// non-zero exit is a failure, not a kill: the two must not be merged,
+		// because a killed child is reported to the model as stopped (retry
+		// with a narrower task) and a failed one as failed.
+		return execErr.ExitCode() == -1
 	}
 	// For other error types, check if the message indicates a signal.
 	errStr := err.Error()

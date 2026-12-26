@@ -459,8 +459,8 @@ func TestConsumeAgentEvents_TextOnly(t *testing.T) {
 	close(ch)
 
 	text, status, errMsg := consumeAgentEvents(ch)
-	if status != "completed" {
-		t.Errorf("status = %q, want completed", status)
+	if status != StatusAnswered {
+		t.Errorf("status = %q, want answered", status)
 	}
 	if errMsg != "" {
 		t.Errorf("errMsg = %q, want empty", errMsg)
@@ -490,8 +490,8 @@ func TestConsumeAgentEvents_Empty(t *testing.T) {
 	close(ch)
 
 	text, status, errMsg := consumeAgentEvents(ch)
-	if status != "completed" {
-		t.Errorf("status = %q, want completed", status)
+	if status != StatusAnswered {
+		t.Errorf("status = %q, want answered", status)
 	}
 	if text != "" {
 		t.Errorf("text = %q, want empty", text)
@@ -505,9 +505,9 @@ func TestConsumeAgentEvents_Empty(t *testing.T) {
 
 func TestBuildParallelSummary_AllCompleted(t *testing.T) {
 	results := []AgentResult{
-		{Status: "completed"},
-		{Status: "completed"},
-		{Status: "completed"},
+		{Status: StatusAnswered},
+		{Status: StatusAnswered},
+		{Status: StatusAnswered},
 	}
 	got := buildParallelSummary(results, 3, "5s")
 	if got != "parallel: 3/3 completed in 5s" {
@@ -517,9 +517,9 @@ func TestBuildParallelSummary_AllCompleted(t *testing.T) {
 
 func TestBuildParallelSummary_WithFailures(t *testing.T) {
 	results := []AgentResult{
-		{Status: "completed"},
+		{Status: StatusAnswered},
 		{Status: "failed"},
-		{Status: "completed"},
+		{Status: StatusAnswered},
 	}
 	got := buildParallelSummary(results, 3, "10s")
 	if !strings.Contains(got, "2/3 completed") {
@@ -534,8 +534,8 @@ func TestBuildParallelSummary_WithFailures(t *testing.T) {
 
 func TestBuildChainSummary_AllCompleted(t *testing.T) {
 	results := []AgentResult{
-		{Status: "completed"},
-		{Status: "completed"},
+		{Status: StatusAnswered},
+		{Status: StatusAnswered},
 	}
 	got := buildChainSummary(results, 2, "3s")
 	if got != "chain: 2/2 steps completed in 3s" {
@@ -545,7 +545,7 @@ func TestBuildChainSummary_AllCompleted(t *testing.T) {
 
 func TestBuildChainSummary_StoppedEarly(t *testing.T) {
 	results := []AgentResult{
-		{Status: "completed"},
+		{Status: StatusAnswered},
 		{Status: "failed"},
 	}
 	got := buildChainSummary(results, 4, "7s")
@@ -679,7 +679,7 @@ func TestSubagentOutput(t *testing.T) {
 			{
 				Agent:    "explore",
 				AgentID:  "id-1",
-				Status:   "completed",
+				Status:   StatusAnswered,
 				Result:   "analysis complete",
 				Duration: "5s",
 			},
@@ -693,7 +693,7 @@ func TestSubagentOutput(t *testing.T) {
 	if len(output.Results) != 1 {
 		t.Fatalf("expected 1 result, got %d", len(output.Results))
 	}
-	if output.Results[0].Status != "completed" {
+	if output.Results[0].Status != StatusAnswered {
 		t.Errorf("Status = %q", output.Results[0].Status)
 	}
 	if output.Results[0].Result != "analysis complete" {

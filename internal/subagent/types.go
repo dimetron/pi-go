@@ -116,4 +116,33 @@ type Event struct {
 	StopReason string `json:"stopReason,omitempty"` // ACP stopReason on message_end
 	ToolArgs   any    `json:"tool_input,omitempty"` // Tool arguments for tool_call (from pi --mode json)
 	Status     string `json:"status,omitempty"`     // Final status for run_done events
+	// Usage is the child's provider-reported token usage, set on message_end
+	// only and only for pi children. ACP and codex subagents leave it nil.
+	Usage *Usage `json:"usage,omitempty"`
+}
+
+// Usage is the token usage a pi child reports on its message_end event. The
+// field names match the child's JSONL (internal/cli jsonUsage).
+type Usage struct {
+	InputTokens   int     `json:"input_tokens"`
+	OutputTokens  int     `json:"output_tokens"`
+	CachedTokens  int     `json:"cached_tokens"`
+	ThoughtTokens int     `json:"thought_tokens,omitempty"`
+	TotalTokens   int     `json:"total_tokens"`
+	CostUSD       float64 `json:"cost_usd,omitempty"`
+}
+
+// IsZero reports whether nothing was recorded.
+func (u Usage) IsZero() bool { return u == Usage{} }
+
+// Add returns the sum of u and o.
+func (u Usage) Add(o Usage) Usage {
+	return Usage{
+		InputTokens:   u.InputTokens + o.InputTokens,
+		OutputTokens:  u.OutputTokens + o.OutputTokens,
+		CachedTokens:  u.CachedTokens + o.CachedTokens,
+		ThoughtTokens: u.ThoughtTokens + o.ThoughtTokens,
+		TotalTokens:   u.TotalTokens + o.TotalTokens,
+		CostUSD:       u.CostUSD + o.CostUSD,
+	}
 }

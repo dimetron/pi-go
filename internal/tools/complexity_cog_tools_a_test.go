@@ -661,15 +661,16 @@ func cogAEventChan(evs ...subagent.Event) <-chan subagent.Event {
 	return ch
 }
 
-// TestCogAForwardSubagentEvents covers the loop parallel and chain share:
-// text accumulation, the error path with its content fallback, session-id
-// capture, and the event metadata stamped on every forwarded event.
+// TestCogAForwardSubagentEvents covers the loop every mode shares: text
+// accumulation, the error path with its content fallback, session-id capture,
+// the terminal status from run_done, and the event metadata stamped on every
+// forwarded event.
 func TestCogAForwardSubagentEvents(t *testing.T) {
 	meta := subagentStepMeta{PipelineID: "pipe-1", Mode: "parallel", Step: 2, Total: 3}
 
 	t.Run("text is accumulated and metadata stamped", func(t *testing.T) {
 		var seen []SubagentEvent
-		text, status, errMsg, sessID := forwardSubagentEvents(
+		out := forwardSubagentEvents(
 			cogAEventChan(
 				subagent.Event{Type: "message_start", SessionID: "sess-1"},
 				subagent.Event{Type: "text_delta", Content: "hello "},
@@ -678,14 +679,14 @@ func TestCogAForwardSubagentEvents(t *testing.T) {
 			func(ev SubagentEvent) { seen = append(seen, ev) },
 			"agent-7", meta,
 		)
-		if text != "hello world" {
-			t.Errorf("text = %q, want %q", text, "hello world")
+		if out.text != "hello world" {
+			t.Errorf("text = %q, want %q", out.text, "hello world")
 		}
-		if status != "completed" || errMsg != "" {
-			t.Errorf("status/err = %q/%q, want completed/empty", status, errMsg)
+		if out.status != StatusAnswered || out.errMsg != "" {
+			t.Errorf("status/err = %q/%q, want answered/empty", out.status, out.errMsg)
 		}
-		if sessID != "sess-1" {
-			t.Errorf("sessID = %q, want sess-1", sessID)
+		if out.sessID != "sess-1" {
+			t.Errorf("sessID = %q, want sess-1", out.sessID)
 		}
 		if len(seen) != 3 {
 			t.Fatalf("forwarded %d events, want 3", len(seen))
@@ -699,13 +700,13 @@ func TestCogAForwardSubagentEvents(t *testing.T) {
 
 	t.Run("error sets the status and fills empty content", func(t *testing.T) {
 		var seen []SubagentEvent
-		_, status, errMsg, _ := forwardSubagentEvents(
+		out := forwardSubagentEvents(
 			cogAEventChan(subagent.Event{Type: "error", Error: "boom"}),
 			func(ev SubagentEvent) { seen = append(seen, ev) },
 			"agent-7", meta,
 		)
-		if status != "failed" || errMsg != "boom" {
-			t.Errorf("status/err = %q/%q, want failed/boom", status, errMsg)
+		if out.status != StatusFailed || out.errMsg != "boom" {
+			t.Errorf("status/err = %q/%q, want failed/boom", out.status, out.errMsg)
 		}
 		if len(seen) != 1 || seen[0].Content != "boom" {
 			t.Errorf("forwarded = %+v, want the error text as content", seen)
@@ -725,30 +726,27 @@ func TestCogAForwardSubagentEvents(t *testing.T) {
 	})
 
 	t.Run("an empty session id does not overwrite", func(t *testing.T) {
-		_, _, _, sessID := forwardSubagentEvents(
+		out := forwardSubagentEvents(
 			cogAEventChan(
 				subagent.Event{Type: "message_start", SessionID: "sess-1"},
 				subagent.Event{Type: "message_start"},
 			),
 			nil, "agent-7", meta,
 		)
-		if sessID != "sess-1" {
-			t.Errorf("sessID = %q, want sess-1", sessID)
+		if out.sessID != "sess-1" {
+			t.Errorf("sessID = %q, want sess-1", out.sessID)
 		}
 	})
 
-	t.Run("run_done is forwarded but does not change the status", func(t *testing.T) {
-		// Parallel and chain report "completed" for a timed-out run; only
-		// single mode reads the terminal status. Pinned so a later merge of
-		// the two loops cannot change it silently.
+	t.Run("run_done timeout is forwarded and stops the run", func(t *testing.T) {
 		var seen []SubagentEvent
-		_, status, _, _ := forwardSubagentEvents(
+		out := forwardSubagentEvents(
 			cogAEventChan(subagent.Event{Type: "run_done", Status: "timeout"}),
 			func(ev SubagentEvent) { seen = append(seen, ev) },
 			"agent-7", meta,
 		)
-		if status != "completed" {
-			t.Errorf("status = %q, want completed", status)
+		if out.status != StatusStopped {
+			t.Errorf("status = %q, want stopped", out.status)
 		}
 		if len(seen) != 1 || seen[0].Kind != "run_done" {
 			t.Errorf("forwarded = %+v, want the run_done event passed through", seen)
@@ -756,34 +754,36 @@ func TestCogAForwardSubagentEvents(t *testing.T) {
 	})
 
 	t.Run("a nil callback is safe", func(t *testing.T) {
-		text, status, _, _ := forwardSubagentEvents(
+		out := forwardSubagentEvents(
 			cogAEventChan(subagent.Event{Type: "text_delta", Content: "hi"}), nil, "agent-7", meta)
-		if text != "hi" || status != "completed" {
-			t.Errorf("text/status = %q/%q, want hi/completed", text, status)
+		if out.text != "hi" || out.status != StatusAnswered {
+			t.Errorf("text/status = %q/%q, want hi/answered", out.text, out.status)
 		}
 	})
 }
 
-// TestCogAForwardSingleModeEvents covers single mode's extra arm: run_done
-// promotes the status to "timeout", and a later error still wins because the
-// stream is read in order.
+// TestCogAForwardSingleModeEvents pins run_done handling: it promotes the
+// status to stopped (timeout, kill, cancel) or failed, a completed run_done
+// leaves it alone, and the last terminal event in the stream wins.
 func TestCogAForwardSingleModeEvents(t *testing.T) {
-	t.Run("run_done timeout becomes the status", func(t *testing.T) {
+	meta := subagentStepMeta{PipelineID: "pipe-9", Mode: "single", Step: 1, Total: 1}
+
+	t.Run("run_done timeout becomes stopped", func(t *testing.T) {
 		var seen []SubagentEvent
-		text, status, errMsg, sessID := forwardSingleModeEvents(
+		out := forwardSubagentEvents(
 			cogAEventChan(
 				subagent.Event{Type: "message_start", SessionID: "sub-1"},
 				subagent.Event{Type: "text_delta", Content: "partial"},
 				subagent.Event{Type: "run_done", Status: "timeout"},
 			),
 			func(ev SubagentEvent) { seen = append(seen, ev) },
-			"agent-1", "pipe-9",
+			"agent-1", meta,
 		)
-		if status != "timeout" {
-			t.Errorf("status = %q, want timeout", status)
+		if out.status != StatusStopped {
+			t.Errorf("status = %q, want stopped", out.status)
 		}
-		if text != "partial" || errMsg != "" || sessID != "sub-1" {
-			t.Errorf("text/err/sess = %q/%q/%q", text, errMsg, sessID)
+		if out.text != "partial" || out.errMsg != "" || out.sessID != "sub-1" {
+			t.Errorf("text/err/sess = %q/%q/%q", out.text, out.errMsg, out.sessID)
 		}
 		for i, ev := range seen {
 			if ev.Mode != "single" || ev.Step != 1 || ev.Total != 1 || ev.PipelineID != "pipe-9" {
@@ -792,30 +792,48 @@ func TestCogAForwardSingleModeEvents(t *testing.T) {
 		}
 	})
 
-	t.Run("a non-timeout run_done leaves the status alone", func(t *testing.T) {
-		_, status, _, _ := forwardSingleModeEvents(
-			cogAEventChan(subagent.Event{Type: "run_done", Status: "completed"}), nil, "agent-1", "pipe-9")
-		if status != "completed" {
-			t.Errorf("status = %q, want completed", status)
-		}
-	})
+	for _, tc := range []struct{ runDone, want string }{
+		{"completed", StatusAnswered},
+		{"killed", StatusStopped},
+		{"canceled", StatusStopped},
+		{"failed", StatusFailed},
+	} {
+		t.Run("run_done "+tc.runDone, func(t *testing.T) {
+			out := forwardSubagentEvents(
+				cogAEventChan(subagent.Event{Type: "run_done", Status: tc.runDone}), nil, "agent-1", meta)
+			if out.status != tc.want {
+				t.Errorf("status = %q, want %q", out.status, tc.want)
+			}
+		})
+	}
 
 	t.Run("the last terminal event in the stream wins", func(t *testing.T) {
-		_, status, errMsg, _ := forwardSingleModeEvents(
+		out := forwardSubagentEvents(
 			cogAEventChan(
 				subagent.Event{Type: "run_done", Status: "timeout"},
 				subagent.Event{Type: "error", Error: "crashed"},
-			), nil, "agent-1", "pipe-9")
-		if status != "failed" || errMsg != "crashed" {
-			t.Errorf("status/err = %q/%q, want failed/crashed", status, errMsg)
+			), nil, "agent-1", meta)
+		if out.status != StatusFailed || out.errMsg != "crashed" {
+			t.Errorf("status/err = %q/%q, want failed/crashed", out.status, out.errMsg)
+		}
+	})
+
+	t.Run("a timeout keeps the error text the spawner produced", func(t *testing.T) {
+		out := forwardSubagentEvents(
+			cogAEventChan(
+				subagent.Event{Type: "error", Error: "pi subagent exceeded its 5m time limit"},
+				subagent.Event{Type: "run_done", Status: "timeout"},
+			), nil, "agent-1", meta)
+		if out.status != StatusStopped || out.errMsg == "" {
+			t.Errorf("status/err = %q/%q, want stopped with the error kept", out.status, out.errMsg)
 		}
 	})
 
 	t.Run("error content falls back to the error text", func(t *testing.T) {
 		var seen []SubagentEvent
-		forwardSingleModeEvents(
+		forwardSubagentEvents(
 			cogAEventChan(subagent.Event{Type: "error", Error: "boom"}),
-			func(ev SubagentEvent) { seen = append(seen, ev) }, "agent-1", "pipe-9")
+			func(ev SubagentEvent) { seen = append(seen, ev) }, "agent-1", meta)
 		if len(seen) != 1 || seen[0].Content != "boom" {
 			t.Errorf("forwarded = %+v, want the error text as content", seen)
 		}
