@@ -153,6 +153,14 @@ func CoreTools(sandbox *Sandbox, opts ...CoreOption) ([]tool.Tool, error) {
 	}
 	tools = append(tools, sessionStatsTool)
 
+	// todo is registered for every front end: its state lives in its own
+	// results, so it needs no controller or caller wiring.
+	todoTool, err := newTodoTool()
+	if err != nil {
+		return nil, err
+	}
+	tools = append(tools, todoTool)
+
 	// Likewise goal_complete: only a caller running a /goal loop wants a tool
 	// whose only purpose is to end one.
 	if cfg.goal != nil {

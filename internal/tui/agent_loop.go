@@ -21,6 +21,7 @@ import (
 	"github.com/dimetron/pi-go/internal/logger"
 	"github.com/dimetron/pi-go/internal/otel"
 	"github.com/dimetron/pi-go/internal/retry"
+	"github.com/dimetron/pi-go/internal/tools"
 )
 
 const (
@@ -1703,6 +1704,11 @@ func truncatePrompt(prompt string) string {
 // handleAgentToolResult processes an agentToolResultMsg.
 func (m *model) handleAgentToolResult(msg agentToolResultMsg) (tea.Model, tea.Cmd) {
 	m.invalidatePlanPhases()
+	if msg.name == tools.TodoToolName {
+		if items, ok := todosFromResult(msg.content); ok {
+			m.todos = items
+		}
+	}
 	if m.face != nil {
 		m.face.SetMood(MoodProcessing)
 	}

@@ -24,6 +24,7 @@ import (
 	pisession "github.com/dimetron/pi-go/internal/session"
 	"github.com/dimetron/pi-go/internal/sop"
 	"github.com/dimetron/pi-go/internal/subagent"
+	"github.com/dimetron/pi-go/internal/tools"
 )
 
 // model is the Bubble Tea model for the interactive TUI.
@@ -204,6 +205,9 @@ type model struct {
 	// stays active (so /goal resume continues it) but no further turn starts on
 	// its own. /goal set, /goal resume and clearGoal reset it.
 	goalCanceled bool
+	// todos is the model's task list, shown in the sidebar. It is derived, never
+	// stored: the last todo result on the session branch (see todo.go).
+	todos []tools.TodoItem
 
 	// prAutofix is the in-flight /pr-autofix run, or nil. Unlike run, it holds
 	// no copy of the workflow: the SOP is the workflow and the engine walks it.
@@ -2314,6 +2318,7 @@ func (m *model) sidebarRenderInput(sidebarWidth, panelRows int) SidebarRenderInp
 		A2AAgents:     a2aSidebarEntries(m.cfg.A2A),
 		MemoryStatus:  m.memoryStatus,
 		Artifacts:     m.artifactList(),
+		Todos:         m.todos,
 		Palette:       m.palette,
 	}
 	if m.goal != nil {
