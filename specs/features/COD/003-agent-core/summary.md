@@ -46,7 +46,7 @@ scripted fake OpenAI-compatible server:
   test. "Always allow" (`a`) in the permission prompt was not driven.
 - The TUI was driven with tmux key strokes: typing right after `/` is dropped
   by the command palette, so those steps needed pauses. Not a pi-go finding.
-- Anything on Windows beyond `go vet` cross-compilation. A Windows test run was attempted (2026-12-26) on the Lima `windows` VM but it would not start: `limactl start windows` failed with `failed to download ~/Downloads/Win11_25H2_English_Arm64_v2.iso: clonefile failed: no such file or directory` (the instance has no disk yet and the install ISO is missing). No Windows `go vet` or `go test` ran.
+- Windows beyond the CI test job (which passes): no interactive run of the TUI or binary.
 
 ## Observed, not changed
 
