@@ -554,10 +554,7 @@ func buildAntFinalResponse(s *antStreamState) *model.LLMResponse {
 	}
 	for _, idx := range indices {
 		block := s.toolUse[idx]
-		var args map[string]any
-		if block.inputJSON != "" {
-			_ = json.Unmarshal([]byte(block.inputJSON), &args)
-		}
+		args := parseToolArgs(block.name, block.inputJSON)
 		if block.name != "" || block.id != "" {
 			p := newFunctionCallPart(block.name, args)
 			p.FunctionCall.ID = block.id
@@ -710,9 +707,8 @@ func antRunNonStreaming(ctx context.Context, client *anthropic.Client, params an
 			}
 		case "tool_use":
 			if toolUse, ok := block.AsAny().(anthropic.ToolUseBlock); ok {
-				var args map[string]any
 				inputBytes, _ := json.Marshal(toolUse.Input)
-				_ = json.Unmarshal(inputBytes, &args)
+				args := parseToolArgs(toolUse.Name, string(inputBytes))
 				p := newFunctionCallPart(toolUse.Name, args)
 				p.FunctionCall.ID = toolUse.ID
 				parts = append(parts, p)
@@ -899,7 +895,7 @@ func antBetaToolUsePart(block anthropic.BetaContentBlockUnion) *genai.Part {
 	}
 	var args map[string]any
 	if block.Input != nil {
-		_ = json.Unmarshal(block.Input, &args)
+		args = parseToolArgs(block.Name, string(block.Input))
 	}
 	p := newFunctionCallPart(block.Name, args)
 	p.FunctionCall.ID = block.ID

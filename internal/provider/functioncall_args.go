@@ -2,6 +2,8 @@ package provider
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 
 	"google.golang.org/genai"
 )
@@ -62,4 +64,37 @@ func oaiMaxOutputTokens(config *genai.GenerateContentConfig, fallback int64) int
 		return int64(config.MaxOutputTokens)
 	}
 	return fallback
+}
+
+// MalformedToolArgsKey is the argument name under which a provider adapter
+// records that a tool call's arguments were not valid JSON. The agent's
+// first before-tool callback (see ToolArgsError) turns it into an error the
+// model sees instead of running the tool with no arguments. One mechanism,
+// shared by every adapter that parses tool-call JSON.
+const MalformedToolArgsKey = "_pi_malformed_tool_args"
+
+// parseToolArgs decodes a tool call's JSON arguments. Empty input is an
+// argument-less call (nil). Input that fails to parse — a stream cut off at
+// the output-token cap is the usual cause — yields a map carrying only
+// MalformedToolArgsKey, never a silent nil: running the tool with no
+// arguments would hide the truncation from the model.
+func parseToolArgs(name, raw string) map[string]any {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(raw), &args); err != nil {
+		return map[string]any{MalformedToolArgsKey: fmt.Sprintf(
+			"the arguments for tool %q were not valid JSON (%v) and the tool was not run. "+
+				"The response was most likely truncated at the output token limit "+
+				"(%d bytes received). Retry with a smaller call, for example split a large file write into several steps.",
+			name, err, len(raw))}
+	}
+	return args
+}
+
+// ToolArgsError reports the error recorded by parseToolArgs, if any.
+func ToolArgsError(args map[string]any) (string, bool) {
+	msg, ok := args[MalformedToolArgsKey].(string)
+	return msg, ok && msg != ""
 }

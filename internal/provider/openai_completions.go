@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"iter"
 	"slices"
@@ -352,11 +351,8 @@ func buildOaiFinalResponse(s *oaiStreamState) *model.LLMResponse {
 	for _, idx := range indices {
 		tc := s.toolCalls[idx]
 		argsStr, _ := tc["arguments"].(string)
-		var args map[string]any
-		if argsStr != "" {
-			_ = json.Unmarshal([]byte(argsStr), &args)
-		}
 		name, _ := tc["name"].(string)
+		args := parseToolArgs(name, argsStr)
 		id, _ := tc["id"].(string)
 		if name != "" || id != "" {
 			p := newFunctionCallPart(name, args)
@@ -554,10 +550,7 @@ func oaiRunNonStreamingHooks(ctx context.Context, client *openai.Client, params 
 	}
 	for _, tc := range msg.ToolCalls {
 		if tc.Type == "function" && tc.Function.Name != "" {
-			var args map[string]any
-			if tc.Function.Arguments != "" {
-				_ = json.Unmarshal([]byte(tc.Function.Arguments), &args)
-			}
+			args := parseToolArgs(tc.Function.Name, tc.Function.Arguments)
 			p := newFunctionCallPart(tc.Function.Name, args)
 			p.FunctionCall.ID = tc.ID
 			p.ThoughtSignature = oaiThoughtSignature(tc.RawJSON())

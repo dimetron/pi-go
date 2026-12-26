@@ -508,7 +508,7 @@ func buildRunner(cfg Config, instruction string, sessionSvc session.Service) (*r
 		InstructionProvider:  safeInstructionProvider(instruction, cfg.Logger),
 		Tools:                cfg.Tools,
 		Toolsets:             dedupeToolsets(cfg.Tools, cfg.Toolsets),
-		BeforeToolCallbacks:  cfg.BeforeToolCallbacks,
+		BeforeToolCallbacks:  withMalformedArgsGuard(cfg.BeforeToolCallbacks),
 		AfterToolCallbacks:   cfg.AfterToolCallbacks,
 		BeforeModelCallbacks: cfg.BeforeModelCallbacks,
 		AfterModelCallbacks:  cfg.AfterModelCallbacks,
