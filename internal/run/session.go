@@ -22,7 +22,7 @@ import (
 // Defaults for Config.
 const (
 	// DefaultMaxSteps is the number of model calls one user input may use.
-	DefaultMaxSteps = 100
+	DefaultMaxSteps = 500
 	// DefaultMaxQueue bounds queued steers plus follow-ups.
 	DefaultMaxQueue = 32
 )

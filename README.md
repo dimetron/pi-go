@@ -338,7 +338,7 @@ pi --system "..." # custom system instructions
 pi --url "..."    # custom API endpoint URL
 
 # Bound a run
-pi --max-steps 40  # model calls one prompt may use (default 100; negative: unlimited)
+pi --max-steps 40  # model calls one prompt may use (default 500; negative: unlimited)
 pi --background-timeout 5m  # print/JSON: how long to wait for background subagents (default 20m)
 
 # Non-interactive modes
@@ -393,7 +393,7 @@ reconstruct the text; that is how every consumer uses it.
 ### Step budget
 
 One prompt may use at most `--max-steps` model calls (config key `maxSteps`,
-default 100; a negative value is unlimited). The budget counts every model call
+default 500; a negative value is unlimited). The budget counts every model call
 of that prompt, including retries and recovery passes. On the last step the
 model is asked to report where it got to and any tool call it makes is dropped,
 so the run ends with a written answer instead of being cut off. This is the same

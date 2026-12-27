@@ -240,7 +240,7 @@ Set a default in ~/.pi-go/config.json so --model is only needed to deviate;
 	cmd.Flags().BoolVar(&flagPlan, "plan", false, "Use the plan role (planning model)")
 	cmd.Flags().StringVar(&flagSystem, "system", "", "System instruction (overrides default)")
 	cmd.Flags().DurationVar(&flagBackgroundTimeout, "background-timeout", 0, "Print and JSON modes: how long to wait for background subagents after the turn ends before stopping them (0: the subagent absolute timeout, 20m)")
-	cmd.Flags().IntVar(&flagMaxSteps, "max-steps", 0, "Model calls one user input may use before the model is asked to report and its tool calls are dropped (0: config maxSteps, default 100; negative: unlimited)")
+	cmd.Flags().IntVar(&flagMaxSteps, "max-steps", 0, "Model calls one user input may use before the model is asked to report and its tool calls are dropped (0: config maxSteps, default 500; negative: unlimited)")
 	cmd.Flags().StringVar(&flagTools, "tools", "", "Comma-separated allow-list of tools for print/json runs (e.g. \"read,grep,find\"; \"none\" for no tools). A trailing * matches a prefix. Subagents are started with the list from their agent definition")
 	cmd.Flags().StringArrayVar(&flagHeaders, "header", nil, "Extra HTTP header for LLM requests (key=value, repeatable)")
 	// Allow bare --header so a following flag is not consumed as a header value.

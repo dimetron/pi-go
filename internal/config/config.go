@@ -167,7 +167,7 @@ type Config struct {
 	MaxDailyTokens     int64             `json:"maxDailyTokens,omitempty"` // 0 = unlimited
 	// MaxSteps is how many model calls one user input may use before the
 	// model is asked to report and its tool calls are dropped. 0 uses the
-	// default (100); a negative value means unlimited. --max-steps overrides it.
+	// default (500); a negative value means unlimited. --max-steps overrides it.
 	MaxSteps int `json:"maxSteps,omitempty"`
 	// ContextWindow overrides the model's context window in tokens. Needed for
 	// models absent from the embedded catalog (notably the opencode ones):
