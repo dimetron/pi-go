@@ -1,5 +1,5 @@
 {
- "fetched_at": "2026-12-20T00:00:00Z",
+ "fetched_at": "2026-12-27T00:00:00Z",
  "models": {
   "beam": {
    "cache_read": 0.015,
@@ -125,6 +125,11 @@
    "cache_read": 0.1,
    "input": 0.1,
    "output": 3.0
+  },
+  "nemotron-3.5-super": {
+   "cache_read": 0.025,
+   "input": 0.19,
+   "output": 0.63
   }
  },
  "peak": {

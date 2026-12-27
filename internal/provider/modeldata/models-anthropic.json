@@ -1,6 +1,6 @@
 {
   "provider": "anthropic",
-  "fetched_at": "2026-12-20T00:00:00Z",
+  "fetched_at": "2026-12-27T00:00:00Z",
   "models": [
     {
       "id": "claude-fable-5",
@@ -58,6 +58,11 @@
       "release_date": "2026-09-22"
     },
     {
+      "id": "claude-opus-5-6",
+      "owned_by": "model",
+      "release_date": "2026-07-24"
+    },
+    {
       "id": "claude-sonnet-4-6",
       "owned_by": "model",
       "release_date": "2026-02-17"
@@ -71,6 +76,11 @@
       "id": "claude-sonnet-5-5",
       "owned_by": "model",
       "release_date": "2026-09-28"
+    },
+    {
+      "id": "claude-sonnet-5-6",
+      "owned_by": "model",
+      "release_date": "2026-06-29"
     }
   ]
 }

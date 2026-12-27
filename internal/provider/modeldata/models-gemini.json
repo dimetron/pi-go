@@ -1,6 +1,6 @@
 {
   "provider": "gemini",
-  "fetched_at": "2026-12-20T00:00:00Z",
+  "fetched_at": "2026-12-27T00:00:00Z",
   "models": [
     {
       "id": "antigravity-preview-05-2026",
@@ -155,7 +155,8 @@
     },
     {
       "id": "gemini-helium",
-      "owned_by": "Gemini Helium"
+      "owned_by": "Gemini Helium",
+      "release_date": "2026-12-18"
     },
     {
       "id": "gemini-nano-banana-2.1",
