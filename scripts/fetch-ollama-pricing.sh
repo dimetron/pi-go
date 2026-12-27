@@ -53,7 +53,7 @@ raw = open(src).read()
 
 def rate(cell):
     cell = cell.strip()
-    if cell in ("", "-"):
+    if cell in ("", "-", "–", "—"):
         return None
     if not cell.startswith("$"):
         raise ValueError(f"unexpected rate cell {cell!r}")
