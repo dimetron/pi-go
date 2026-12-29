@@ -5,7 +5,7 @@ each provider currently serves is listed below. Prices are USD per 1M tokens
 (input/output), from the embedded models.dev snapshot; a `—` means the
 snapshot has no entry for that model.
 
-Last updated: 2026-12-27
+Last updated: 2026-12-28
 
 ## Providers
 
@@ -17,7 +17,7 @@ Last updated: 2026-12-27
 | [Mistral](#mistral) | 41 models | `MISTRAL_API_KEY` |
 | [xAI](#xai) | 7 models | `XAI_API_KEY` |
 | [Ollama](#ollama) | 18 models | local daemon; no key needed |
-| [OpenRouter](#openrouter) | 257 models | `OPENROUTER_API_KEY` |
+| [OpenRouter](#openrouter) | 253 models | `OPENROUTER_API_KEY` |
 | [Agentgateway](#agentgateway) | 25 routes | local gateway |
 | [Azure](#azure) | 31 deployments | `AZUREOPENAI_API_KEY`; names are per-subscription |
 
@@ -287,7 +287,7 @@ Local daemon, plus Ollama Cloud (`*:cloud` tags). No API key for local models.
 | qwen3.5:0.8b | — | 262K | completion, thinking, tools, vision |
 | tev1:latest | — | 2K | decision |
 
-## OpenRouter — 257 models
+## OpenRouter — 253 models
 
 API key: `OPENROUTER_API_KEY`.
 
@@ -398,7 +398,7 @@ API key: `OPENROUTER_API_KEY`.
 | qwen/qwen3.8-2.4t-a95b | 2026-08-12 | $2.00/$6.00 |
 | x-ai/grok-4.6 | 2026-08-12 | $2.00/$6.00 |
 | x-ai/grok-4.6:batch | 2026-08-12 | $2.00/$6.00 |
-| nvidia/nemotron-3.5-lightning | 2026-08-11 | $0.03/$0.10 |
+| nvidia/nemotron-3.5-lightning | 2026-08-11 | $0.05/$0.16 |
 | ~deepseek/deepseek-v4-flash-latest | 2026-08-01 | $0.06/$0.18 |
 | anthropic/claude-opus-5 | 2026-07-24 | $5.00/$25.00 |
 | anthropic/claude-opus-5:batch | 2026-07-24 | $5.00/$25.00 |
@@ -456,9 +456,9 @@ API key: `OPENROUTER_API_KEY`.
 | x-ai/grok-4.3 | 2026-04-17 | $1.25/$2.50 |
 | x-ai/grok-4.3:batch | 2026-04-17 | $1.25/$2.50 |
 | anthropic/claude-opus-4.7 | 2026-04-16 | $5.00/$25.00 |
-| google/gemma-4-26b-a4b-it | 2026-04-02 | $0.06/$0.17 |
+| google/gemma-4-26b-a4b-it | 2026-04-02 | $0.07/$0.23 |
 | google/gemma-4-26b-a4b-it:free | 2026-04-02 | $—/$— |
-| google/gemma-4-31b-it | 2026-04-02 | $0.07/$0.12 |
+| google/gemma-4-31b-it | 2026-04-02 | $0.20/$0.40 |
 | google/gemma-4-31b-it:free | 2026-04-02 | $—/$— |
 | z-ai/glm-5v-turbo | 2026-04-02 | $1.20/$4.00 |
 | x-ai/grok-4.20 | 2026-03-31 | $1.25/$2.50 |
@@ -472,8 +472,6 @@ API key: `OPENROUTER_API_KEY`.
 | x-ai/grok-4.20-multi-agent | 2026-03-09 | $1.25/$2.50 |
 | openai/gpt-5.4 | 2026-03-05 | $2.50/$15.00 |
 | openai/gpt-5.4-pro | 2026-03-05 | $30.00/$180.00 |
-| google/gemini-3.1-flash-lite-preview | 2026-03-03 | $0.25/$1.50 |
-| google/gemini-3.1-flash-image-preview | 2026-02-26 | $0.50/$3.00 |
 | google/gemini-3.1-pro-preview | 2026-02-19 | $2.00/$12.00 |
 | google/gemini-3.1-pro-preview-customtools | 2026-02-19 | $2.00/$12.00 |
 | google/gemini-3.1-pro-preview:batch | 2026-02-19 | $2.00/$12.00 |
@@ -497,7 +495,6 @@ API key: `OPENROUTER_API_KEY`.
 | mistralai/mistral-large-2512 | 2025-12-02 | $0.50/$1.50 |
 | mistralai/mistral-large-2512:batch | 2025-12-02 | $0.50/$1.50 |
 | anthropic/claude-opus-4.5 | 2025-11-24 | $5.00/$25.00 |
-| google/gemini-3-pro-image-preview | 2025-11-20 | $2.00/$12.00 |
 | openai/gpt-5.1 | 2025-11-13 | $1.25/$10.00 |
 | openai/gpt-5.1-codex | 2025-11-13 | $1.25/$10.00 |
 | openai/gpt-5.1-codex-max | 2025-11-13 | $1.25/$10.00 |
@@ -515,13 +512,12 @@ API key: `OPENROUTER_API_KEY`.
 | anthropic/claude-opus-4.1 | 2025-08-05 | $15.00/$75.00 |
 | openai/gpt-oss-120b | 2025-08-05 | $0.09/$0.36 |
 | openai/gpt-oss-20b | 2025-08-05 | $0.03/$0.13 |
-| qwen/qwen3-coder-30b-a3b-instruct | 2025-07-31 | $0.15/$0.60 |
+| qwen/qwen3-coder-30b-a3b-instruct | 2025-07-31 | $0.07/$0.28 |
 | mistralai/codestral-2508 | 2025-07-30 | $0.30/$0.90 |
 | mistralai/codestral-2508:batch | 2025-07-30 | $0.30/$0.90 |
 | z-ai/glm-4.5-air | 2025-07-28 | $0.20/$1.10 |
 | google/gemini-2.5-flash-lite | 2025-07-22 | $0.10/$0.40 |
 | mistralai/voxtral-small-24b-2507 | 2025-07-15 | $0.10/$0.30 |
-| google/gemini-2.5-pro-preview | 2025-06-05 | $1.25/$10.00 |
 | writer/palmyra-x5 | 2025-04-28 | $0.60/$6.00 |
 | openai/gpt-4.1 | 2025-04-14 | $2.00/$8.00 |
 | openai/gpt-4.1-mini | 2025-04-14 | $0.40/$1.60 |

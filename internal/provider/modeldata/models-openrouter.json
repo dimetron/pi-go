@@ -1,6 +1,6 @@
 {
   "provider": "openrouter",
-  "fetched_at": "2026-12-27T00:00:00Z",
+  "fetched_at": "2026-12-28T00:00:00Z",
   "models": [
     {
       "id": "amazon/ergo-1.0",
@@ -88,11 +88,11 @@
     },
     {
       "id": "anthropic/claude-opus-5.6",
-      "release_date": "2026-07-24"
+      "release_date": "2026-12-21"
     },
     {
       "id": "anthropic/claude-opus-5.6:batch",
-      "release_date": "2026-07-24"
+      "release_date": "2026-12-21"
     },
     {
       "id": "anthropic/claude-opus-5:batch",
@@ -120,11 +120,11 @@
     },
     {
       "id": "anthropic/claude-sonnet-5.6",
-      "release_date": "2026-06-30"
+      "release_date": "2026-12-21"
     },
     {
       "id": "anthropic/claude-sonnet-5.6:batch",
-      "release_date": "2026-06-30"
+      "release_date": "2026-12-21"
     },
     {
       "id": "deepseek/deepseek-v4-flash",
@@ -159,10 +159,6 @@
       "release_date": "2025-07-22"
     },
     {
-      "id": "google/gemini-2.5-pro-preview",
-      "release_date": "2025-06-05"
-    },
-    {
       "id": "google/gemini-3-flash-preview",
       "release_date": "2025-12-17"
     },
@@ -175,16 +171,8 @@
       "release_date": "2026-05-28"
     },
     {
-      "id": "google/gemini-3-pro-image-preview",
-      "release_date": "2025-11-20"
-    },
-    {
       "id": "google/gemini-3.1-flash-image",
       "release_date": "2026-05-28"
-    },
-    {
-      "id": "google/gemini-3.1-flash-image-preview",
-      "release_date": "2026-02-26"
     },
     {
       "id": "google/gemini-3.1-flash-lite",
@@ -197,10 +185,6 @@
     {
       "id": "google/gemini-3.1-flash-lite-image:batch",
       "release_date": "2026-06-30"
-    },
-    {
-      "id": "google/gemini-3.1-flash-lite-preview",
-      "release_date": "2026-03-03"
     },
     {
       "id": "google/gemini-3.1-flash-lite:batch",
