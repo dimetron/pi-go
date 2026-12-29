@@ -141,25 +141,53 @@ type Verdict struct {
 
 // Evaluate applies the rules to a call without asking anyone.
 func (p *Policy) Evaluate(toolName string, args map[string]any) (Verdict, error) {
-	subs, isPath, err := p.subjects(toolName, args)
+	vs, err := p.verdicts(toolName, args)
 	if err != nil {
 		return Verdict{}, err
 	}
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	worst := Verdict{Action: Allow}
-	for i, s := range subs {
-		v := p.evalOne(toolName, s, isPath)
-		v.Display = s
-		if isPath && s != "" {
-			v.Display = p.displayOf(toolName, args)
-		}
-		if i == 0 || severity(v.Action) > severity(worst.Action) {
+	worst := vs[0]
+	for _, v := range vs[1:] {
+		if severity(v.Action) > severity(worst.Action) {
 			worst = v
 		}
 	}
 	return worst, nil
 }
+
+// verdicts judges every subject of a call (never empty): each agent of a
+// batch, each command of a compound line. When the whole line is itself in
+// question, or was already answered "always", that one answer covers its parts,
+// so only the line's verdict and any deny are returned.
+func (p *Policy) verdicts(toolName string, args map[string]any) ([]Verdict, error) {
+	subs, isPath, err := p.subjects(toolName, args)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	vs := make([]Verdict, 0, len(subs))
+	for _, s := range subs {
+		v := p.evalOne(toolName, s, isPath)
+		v.Display = s
+		if isPath && s != "" {
+			v.Display = p.displayOf(toolName, args)
+		}
+		vs = append(vs, v)
+	}
+	if classOf(toolName) == Exec && (vs[0].Action == Ask || vs[0].Source == sourceSaved) {
+		kept := vs[:1]
+		for _, v := range vs[1:] {
+			if v.Action == Deny {
+				kept = append(kept, v)
+			}
+		}
+		vs = kept
+	}
+	return vs, nil
+}
+
+// sourceSaved marks a verdict that comes from a saved "always" answer.
+const sourceSaved = "saved"
 
 // displayOf is the path argument of a path tool as the user wrote it, made
 // absolute and symlink-resolved but not case-folded.
@@ -213,8 +241,13 @@ func (p *Policy) evalOne(toolName, subject string, isPath bool) Verdict {
 	if v.Action == Ask {
 		// A saved "always" settles a question; it never lifts a deny.
 		for _, c := range p.stored {
+			// An answer about a call with no subject (subagent list, say) must
+			// not cover calls that have one. An unlisted tool never has one.
+			if c.Match == "" && subject != "" {
+				continue
+			}
 			if covers(c) {
-				return Verdict{Action: Allow, Rule: c.Rule, Source: "saved", Subject: subject}
+				return Verdict{Action: Allow, Rule: c.Rule, Source: sourceSaved, Subject: subject}
 			}
 		}
 	}
@@ -223,7 +256,8 @@ func (p *Policy) evalOne(toolName, subject string, isPath bool) Verdict {
 
 // Check returns "" when the call may run, or the reason it may not. An "ask"
 // verdict goes to the approver: one question at a time, so parallel calls do
-// not stack prompts, and a call waiting its turn is refused if ctx ends.
+// not stack prompts, and a call waiting its turn is refused if ctx ends. A call
+// with several subjects in question (a batch of agents) is asked about each.
 func (p *Policy) Check(ctx context.Context, toolName string, args map[string]any) string {
 	v, err := p.Evaluate(toolName, args)
 	if err != nil {
@@ -246,15 +280,31 @@ func (p *Policy) Check(ctx context.Context, toolName string, args map[string]any
 	}
 	// An earlier question may have been answered "always", or rules may have
 	// changed, while this call waited.
-	if v, err = p.Evaluate(toolName, args); err != nil {
+	vs, err := p.verdicts(toolName, args)
+	if err != nil {
 		return "permission denied: " + err.Error()
 	}
-	switch v.Action {
-	case Allow:
-		return ""
-	case Deny:
-		return denyReason(toolName, v)
+	for _, v := range vs {
+		if v.Action == Deny {
+			return denyReason(toolName, v)
+		}
 	}
+	asked := map[string]bool{}
+	for _, v := range vs {
+		if v.Action != Ask || asked[v.Subject] {
+			continue
+		}
+		asked[v.Subject] = true
+		if reason := p.ask(ctx, toolName, v); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
+// ask puts one question to the approver. It returns "" when the answer allows
+// the call, or the reason it may not run.
+func (p *Policy) ask(ctx context.Context, toolName string, v Verdict) string {
 	dec, err := p.approver.Approve(ctx, Request{Tool: toolName, Class: classOf(toolName), Subject: v.Display, Rule: v.Rule})
 	if err != nil || ctx.Err() != nil {
 		return "permission denied: approval was canceled or failed"
@@ -318,8 +368,15 @@ func (p *Policy) remember(toolName, subject string) error {
 //
 // ADK stops the before-tool list at the first callback that returns a result,
 // so install this one last (after tracing and user hooks).
+//
+// A tool that accepts other spellings of its arguments has them normalized
+// first (args is changed in place, and the tool runs on the same map), so a
+// rule is matched against what the tool will really act on.
 func (p *Policy) BeforeToolCallback() llmagent.BeforeToolCallback {
 	return func(ctx agent.Context, t tool.Tool, args map[string]any) (map[string]any, error) {
+		if n, ok := t.(interface{ NormalizeArgs(map[string]any) }); ok && args != nil {
+			n.NormalizeArgs(args)
+		}
 		if reason := p.Check(ctx, t.Name(), args); reason != "" {
 			return map[string]any{"error": reason, "kind": "permission_denied", "retryable": false}, nil
 		}

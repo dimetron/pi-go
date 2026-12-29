@@ -135,11 +135,7 @@ func cannotWrite(list []string) bool {
 	if len(list) == 0 {
 		return false
 	}
-	for _, t := range list {
-		switch strings.ToLower(strings.TrimSpace(t)) {
-		case "write", "edit", "bash":
-			return false
-		}
-	}
-	return true
+	// The child parses the list this way, so "*" and "ba*" count too.
+	allow, ok := tools.ParseToolAllowlist(strings.ToLower(strings.Join(list, ",")))
+	return ok && !allow.Allows("write") && !allow.Allows("edit") && !allow.Allows("bash")
 }

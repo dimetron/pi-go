@@ -1,7 +1,9 @@
 package appinit
 
 import (
+	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/agent/llmagent"
+	"google.golang.org/adk/v2/tool"
 
 	"github.com/dimetron/pi-go/internal/config"
 	"github.com/dimetron/pi-go/internal/extension"
@@ -64,6 +66,7 @@ func BuildCallbacks(o CallbackOptions) Callbacks {
 		before = append(before, repBefore...)
 		after = append(after, repAfter...)
 	}
+	before = append(before, refuseCanceled)
 	if o.Permission != nil {
 		before = append(before, o.Permission)
 	}
@@ -94,6 +97,16 @@ func BuildCallbacks(o CallbackOptions) Callbacks {
 		Deduper:        deduper,
 		CompactMetrics: metrics,
 	}
+}
+
+// refuseCanceled answers a call whose turn was stopped before it started. ADK
+// still runs the rest of a batch after a cancel, because every call needs a
+// response, and most tools (write, edit) do not look at the context.
+func refuseCanceled(ctx agent.Context, _ tool.Tool, _ map[string]any) (map[string]any, error) {
+	if ctx.Err() == nil {
+		return nil, nil
+	}
+	return map[string]any{"error": "not run: the turn was stopped before this call started", "kind": "canceled", "retryable": false}, nil
 }
 
 // ConvertHooks converts config.HookConfig to extension.HookConfig.

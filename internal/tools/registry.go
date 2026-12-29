@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -407,12 +408,62 @@ func (c *coercingTool) ProcessRequest(_ agent.Context, req *model.LLMRequest) er
 	return nil
 }
 
-// Run resolves parameter aliases and coerces string values to expected types,
-// then delegates to the inner tool.
+// NormalizeArgs rewrites args in place to the names and types the handler will
+// see: parameter aliases, string-encoded values, and keys that differ from the
+// schema only in case (encoding/json ignores case when it fills the handler's
+// struct). The permission policy calls it before judging a call, so a rule sees
+// the same path, command or agent the tool acts on. It is idempotent.
+func (c *coercingTool) NormalizeArgs(m map[string]any) {
+	foldKeys(m, c.declarationSchema)
+	c.aliasArgs(m)
+	c.coerceArgs(m)
+	foldKeys(m, c.declarationSchema) // values that arrived as JSON strings
+}
+
+// foldKeys renames keys matching a schema property in all but case, also in
+// nested objects and lists. A correctly spelled key wins over its variants.
+func foldKeys(v any, schema *jsonschema.Schema) {
+	if schema == nil {
+		return
+	}
+	switch v := v.(type) {
+	case []any:
+		for _, it := range v {
+			foldKeys(it, schema.Items)
+		}
+	case map[string]any:
+		var variants []string
+		for k := range v {
+			if _, exact := schema.Properties[k]; !exact {
+				variants = append(variants, k)
+			}
+		}
+		sort.Strings(variants)
+		for _, k := range variants {
+			for name := range schema.Properties {
+				if !strings.EqualFold(k, name) {
+					continue
+				}
+				if _, taken := v[name]; !taken {
+					v[name] = v[k]
+				}
+				delete(v, k)
+				break
+			}
+		}
+		for name, prop := range schema.Properties {
+			if nested, ok := v[name]; ok {
+				foldKeys(nested, prop)
+			}
+		}
+	}
+}
+
+// Run normalizes the arguments (see NormalizeArgs), then delegates to the inner
+// tool.
 func (c *coercingTool) Run(ctx agent.Context, args any) (map[string]any, error) {
 	if m, ok := args.(map[string]any); ok {
-		c.aliasArgs(m)
-		c.coerceArgs(m)
+		c.NormalizeArgs(m)
 	}
 	type runner interface {
 		Run(agent.Context, any) (map[string]any, error)

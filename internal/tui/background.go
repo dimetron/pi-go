@@ -46,21 +46,28 @@ func NewBackgroundSink() (tools.BackgroundSink, <-chan tools.BackgroundResult) {
 // transcript says what arrived; the model sees it fenced as subagent output.
 func (m *model) handleBackground(msg backgroundMsg) (tea.Model, tea.Cmd) {
 	rearm := waitForBackground(m.cfg.BackgroundCh)
-	r := msg.result
+	if m.undo != nil {
+		m.heldBackground = append(m.heldBackground, msg.result)
+		return m, rearm
+	}
+	return m, tea.Batch(m.deliverBackground(msg.result), rearm)
+}
+
+func (m *model) deliverBackground(r tools.BackgroundResult) tea.Cmd {
 	note := fmt.Sprintf("Background subagent %s (%s) finished: %s", r.Handle, r.Result.Agent, r.Result.Status)
 	sess := m.runSession()
 	if sess == nil {
 		m.chatModel.AppendNotice(note + " — no session to deliver it to.")
-		return m, rearm
+		return nil
 	}
 	text := agentrun.FormatBackgroundResult(r)
 	if m.running {
 		if err := sess.Submit(agentrun.Input{Text: text, Synthetic: true}, agentrun.FollowUp); err != nil {
 			m.chatModel.AppendNotice(note + fmt.Sprintf(" — could not deliver it (%v).", err))
-			return m, rearm
+			return nil
 		}
 		m.chatModel.AppendMeta(note + "; the model gets it when this turn ends.")
-		return m, rearm
+		return nil
 	}
 	m.chatModel.AppendMeta(note)
 	m.chatModel.Messages = append(m.chatModel.Messages, message{role: "assistant", content: ""})
@@ -70,7 +77,7 @@ func (m *model) handleBackground(msg backgroundMsg) (tea.Model, tea.Cmd) {
 	if m.face != nil {
 		m.face.SetMood(MoodThinking)
 	}
-	return m, tea.Batch(m.startSyntheticLoop(text), rearm, matrixTickCmd())
+	return tea.Batch(m.startSyntheticLoop(text), matrixTickCmd())
 }
 
 // startSyntheticLoop is startAgentLoop for a turn the TUI starts itself.

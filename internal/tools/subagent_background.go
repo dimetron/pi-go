@@ -37,6 +37,8 @@ type BackgroundResult struct {
 	Handle string      `json:"handle"`
 	Task   string      `json:"task"`
 	Result AgentResult `json:"result"`
+	// SessionID is the agent session whose turn started the run ("" if unknown).
+	SessionID string `json:"-"`
 }
 
 // BackgroundSink receives each background result exactly once, when the run
@@ -83,20 +85,22 @@ func WithBackground(reg *BackgroundRegistry) SubagentOption {
 // Without a sink (SetSink) or hold mode (HoldResults) it refuses to start a
 // run, so a result can never be lost.
 type BackgroundRegistry struct {
-	mu     sync.Mutex
-	sink   BackgroundSink
-	hold   bool
-	held   []BackgroundResult
-	jobs   map[string]*bgJob
-	order  []string
-	seq    int
-	closed bool
-	base   context.Context
-	cancel context.CancelFunc
+	mu      sync.Mutex
+	sink    BackgroundSink
+	hold    bool
+	isolate bool
+	held    []BackgroundResult
+	jobs    map[string]*bgJob
+	order   []string
+	seq     int
+	closed  bool
+	base    context.Context
+	cancel  context.CancelFunc
 }
 
 type bgJob struct {
 	handle   string
+	session  string // the session whose turn started the run
 	agent    string
 	agentID  string
 	task     string
@@ -132,12 +136,43 @@ func (r *BackgroundRegistry) HoldResults() {
 	r.mu.Unlock()
 }
 
+// IsolateSessions limits the list and stop actions to runs the calling session
+// started, for a process that serves unrelated sessions from one registry. Its
+// sink should refuse results of other sessions (BackgroundResult.SessionID),
+// and its adapter drain with DrainHeldFor.
+func (r *BackgroundRegistry) IsolateSessions() {
+	r.mu.Lock()
+	r.isolate = true
+	r.mu.Unlock()
+}
+
+// covers reports whether an action by session applies to j. Must hold mu.
+func (r *BackgroundRegistry) covers(session string, j *bgJob) bool {
+	return !r.isolate || j.session == session
+}
+
 // DrainHeld returns and clears the results held so far, oldest first.
 func (r *BackgroundRegistry) DrainHeld() []BackgroundResult {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := r.held
 	r.held = nil
+	return out
+}
+
+// DrainHeldFor is DrainHeld for the results of one session's runs.
+func (r *BackgroundRegistry) DrainHeldFor(session string) []BackgroundResult {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out, rest []BackgroundResult
+	for _, br := range r.held {
+		if br.SessionID == session {
+			out = append(out, br)
+		} else {
+			rest = append(rest, br)
+		}
+	}
+	r.held = rest
 	return out
 }
 
@@ -158,6 +193,9 @@ func (r *BackgroundRegistry) Start(orch *subagent.Orchestrator, in subagent.Agen
 	j := &bgJob{
 		handle: fmt.Sprintf("bg-%d", r.seq), agent: in.Type, task: task,
 		started: time.Now(), status: "running", cancel: cancel, done: make(chan struct{}),
+	}
+	if in.Attribution != nil {
+		j.session = in.Attribution.ParentID
 	}
 	r.jobs[j.handle] = j
 	r.order = append(r.order, j.handle)
@@ -197,7 +235,7 @@ func (r *BackgroundRegistry) run(ctx context.Context, orch *subagent.Orchestrato
 	deliver := !j.stopped
 	r.mu.Unlock()
 	if deliver {
-		r.deliver(BackgroundResult{Handle: j.handle, Task: j.task, Result: res})
+		r.deliver(BackgroundResult{Handle: j.handle, Task: j.task, Result: res, SessionID: j.session})
 	}
 }
 
@@ -217,11 +255,18 @@ func (r *BackgroundRegistry) deliver(br BackgroundResult) {
 
 // List returns every run, oldest first.
 func (r *BackgroundRegistry) List() []BackgroundJobInfo {
+	return r.list(func(*bgJob) bool { return true })
+}
+
+func (r *BackgroundRegistry) list(keep func(*bgJob) bool) []BackgroundJobInfo {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make([]BackgroundJobInfo, 0, len(r.order))
 	for _, h := range r.order {
 		j := r.jobs[h]
+		if !keep(j) {
+			continue
+		}
 		end := j.finished
 		if end.IsZero() {
 			end = time.Now()
@@ -245,9 +290,13 @@ func capRunes(s string, n int) string {
 // Stop kills one running run's child process group and waits for it to be
 // reaped. A run stopped this way delivers no result: the caller asked for it.
 func (r *BackgroundRegistry) Stop(handle string) error {
+	return r.stop(handle, func(*bgJob) bool { return true })
+}
+
+func (r *BackgroundRegistry) stop(handle string, keep func(*bgJob) bool) error {
 	r.mu.Lock()
 	j := r.jobs[handle]
-	if j == nil {
+	if j == nil || !keep(j) {
 		r.mu.Unlock()
 		return fmt.Errorf("no background run %q (use action list)", handle)
 	}
@@ -265,10 +314,14 @@ func (r *BackgroundRegistry) Stop(handle string) error {
 
 // StopAll kills every running run (the whole tree) and waits for them.
 func (r *BackgroundRegistry) StopAll() int {
+	return r.stopAll(func(*bgJob) bool { return true })
+}
+
+func (r *BackgroundRegistry) stopAll(keep func(*bgJob) bool) int {
 	r.mu.Lock()
 	var js []*bgJob
 	for _, h := range r.order {
-		if j := r.jobs[h]; j.status == "running" {
+		if j := r.jobs[h]; j.status == "running" && keep(j) {
 			j.stopped = true
 			js = append(js, j)
 		}
@@ -293,12 +346,17 @@ func waitDone(js []*bgJob, d time.Duration) {
 	}
 }
 
-func (r *BackgroundRegistry) running() []*bgJob {
+// unfinished returns the runs whose goroutine has not ended. That includes one
+// that has its answer but is still delivering it, which status no longer shows.
+func (r *BackgroundRegistry) unfinished() []*bgJob {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var js []*bgJob
 	for _, h := range r.order {
-		if j := r.jobs[h]; j.status == "running" {
+		j := r.jobs[h]
+		select {
+		case <-j.done:
+		default:
 			js = append(js, j)
 		}
 	}
@@ -310,7 +368,7 @@ func (r *BackgroundRegistry) running() []*bgJob {
 // it with a bounded context, then Shutdown.
 func (r *BackgroundRegistry) WaitBackground(ctx context.Context) error {
 	for {
-		js := r.running()
+		js := r.unfinished()
 		if len(js) == 0 {
 			return nil
 		}
@@ -334,8 +392,8 @@ func (r *BackgroundRegistry) Shutdown() {
 	r.cancel()
 }
 
-// Running reports how many runs are still going.
-func (r *BackgroundRegistry) Running() int { return len(r.running()) }
+// Running reports how many runs are still going or delivering their result.
+func (r *BackgroundRegistry) Running() int { return len(r.unfinished()) }
 
 func backgroundSpawn(ctx agent.Context, orch *subagent.Orchestrator, input SubagentInput, onEvent SubagentEventCallback, reg *BackgroundRegistry) (SubagentOutput, error) {
 	if reg == nil {
@@ -361,15 +419,21 @@ func backgroundSpawn(ctx agent.Context, orch *subagent.Orchestrator, input Subag
 	}, nil
 }
 
-func backgroundList(reg *BackgroundRegistry) (SubagentOutput, error) {
+func backgroundList(reg *BackgroundRegistry, session string) (SubagentOutput, error) {
 	if reg == nil {
 		return SubagentOutput{}, ErrNoBackgroundSink
 	}
-	jobs := reg.List()
-	return SubagentOutput{Mode: "list", Jobs: jobs, Summary: fmt.Sprintf("%d background run(s), %d running", len(jobs), reg.Running())}, nil
+	jobs := reg.list(func(j *bgJob) bool { return reg.covers(session, j) })
+	running := 0
+	for _, j := range jobs {
+		if j.Status == "running" {
+			running++
+		}
+	}
+	return SubagentOutput{Mode: "list", Jobs: jobs, Summary: fmt.Sprintf("%d background run(s), %d running", len(jobs), running)}, nil
 }
 
-func backgroundStop(reg *BackgroundRegistry, handle string) (SubagentOutput, error) {
+func backgroundStop(reg *BackgroundRegistry, session, handle string) (SubagentOutput, error) {
 	if reg == nil {
 		return SubagentOutput{}, ErrNoBackgroundSink
 	}
@@ -377,16 +441,17 @@ func backgroundStop(reg *BackgroundRegistry, handle string) (SubagentOutput, err
 	if handle == "" {
 		return SubagentOutput{}, errors.New(`stop needs a handle, or handle "all"`)
 	}
+	mine := func(j *bgJob) bool { return reg.covers(session, j) }
 	var summary string
 	if handle == "all" {
-		summary = fmt.Sprintf("stopped %d background run(s)", reg.StopAll())
+		summary = fmt.Sprintf("stopped %d background run(s)", reg.stopAll(mine))
 	} else {
-		if err := reg.Stop(handle); err != nil {
+		if err := reg.stop(handle, mine); err != nil {
 			return SubagentOutput{}, err
 		}
 		summary = "stopped " + handle
 	}
-	jobs := reg.List()
+	jobs := reg.list(mine)
 	sort.SliceStable(jobs, func(i, j int) bool { return jobs[i].Handle < jobs[j].Handle })
 	return SubagentOutput{Mode: "stop", Jobs: jobs, Summary: summary}, nil
 }

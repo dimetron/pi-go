@@ -25,8 +25,9 @@ type oneShot struct {
 	detach func()
 	unhook func() bool
 	// bg and wait: background subagents the turn started (see more).
-	bg   *tools.BackgroundRegistry
-	wait time.Duration
+	bg    *tools.BackgroundRegistry
+	wait  time.Duration
+	ended int // turn ends the caller has read
 }
 
 // startOneShot runs prompt on a run session for ag. The session is subscribed
@@ -56,34 +57,28 @@ func startOneShot(ctx context.Context, rd *appinit.RunDeps, ag *agent.Agent, ses
 	return o, nil
 }
 
-// more is called when a turn ended. It reports whether another turn follows:
+// more is called once for each turn end read from Events. It reports whether another turn follows:
 // background subagents the turn started are waited for (at most --background-timeout, then
 // they are stopped and note says so), and each delivered result runs as a
 // follow-up turn on the same session.
 func (o *oneShot) more(ctx context.Context) (follows bool, note string) {
+	o.ended++
 	if o.bg == nil {
 		return false, ""
 	}
-	if o.bg.Running() > 0 {
-		wctx, cancel := context.WithTimeout(ctx, o.wait)
-		err := o.bg.WaitBackground(wctx)
-		cancel()
-		if err != nil {
-			n := o.bg.StopAll()
-			if ctx.Err() == nil {
-				note = fmt.Sprintf("pi-go: stopped %d background subagent(s) still running after %s (--background-timeout)", n, o.wait)
-			}
+	wctx, cancel := context.WithTimeout(ctx, o.wait)
+	err := o.bg.WaitBackground(wctx)
+	cancel()
+	if err != nil {
+		n := o.bg.StopAll()
+		if ctx.Err() == nil {
+			note = fmt.Sprintf("pi-go: stopped %d background subagent(s) still running after %s (--background-timeout)", n, o.wait)
 		}
 	}
 	if ctx.Err() != nil {
 		return false, note
 	}
-	select {
-	case <-o.sess.Idle():
-		return false, note
-	default:
-		return true, note
-	}
+	return o.sess.MoreAfter(o.ended), note
 }
 
 // Close detaches from the session and ends it.

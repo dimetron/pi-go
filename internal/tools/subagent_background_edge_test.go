@@ -21,10 +21,10 @@ func TestCapRunesCollapsesWhitespaceAndCutsAtRuneBoundary(t *testing.T) {
 }
 
 func TestBackgroundActionsNeedARegistry(t *testing.T) {
-	if _, err := backgroundList(nil); !errors.Is(err, ErrNoBackgroundSink) {
+	if _, err := backgroundList(nil, ""); !errors.Is(err, ErrNoBackgroundSink) {
 		t.Errorf("list: %v", err)
 	}
-	if _, err := backgroundStop(nil, "bg-1"); !errors.Is(err, ErrNoBackgroundSink) {
+	if _, err := backgroundStop(nil, "", "bg-1"); !errors.Is(err, ErrNoBackgroundSink) {
 		t.Errorf("stop: %v", err)
 	}
 	if _, err := backgroundSpawn(nil, nil, SubagentInput{}, nil, nil); !errors.Is(err, ErrNoBackgroundSink) {
@@ -35,17 +35,17 @@ func TestBackgroundActionsNeedARegistry(t *testing.T) {
 func TestBackgroundStopArguments(t *testing.T) {
 	reg := NewBackgroundRegistry()
 	t.Cleanup(reg.Shutdown)
-	if _, err := backgroundStop(reg, "   "); err == nil || !strings.Contains(err.Error(), "needs a handle") {
+	if _, err := backgroundStop(reg, "", "   "); err == nil || !strings.Contains(err.Error(), "needs a handle") {
 		t.Errorf("empty handle: %v", err)
 	}
-	if _, err := backgroundStop(reg, "bg-404"); err == nil || !strings.Contains(err.Error(), "no background run") {
+	if _, err := backgroundStop(reg, "", "bg-404"); err == nil || !strings.Contains(err.Error(), "no background run") {
 		t.Errorf("unknown handle: %v", err)
 	}
-	out, err := backgroundStop(reg, " all ")
+	out, err := backgroundStop(reg, "", " all ")
 	if err != nil || out.Mode != "stop" || !strings.Contains(out.Summary, "stopped 0") {
 		t.Errorf("stop all on an empty registry: %+v, %v", out, err)
 	}
-	list, err := backgroundList(reg)
+	list, err := backgroundList(reg, "")
 	if err != nil || list.Mode != "list" || !strings.Contains(list.Summary, "0 background run(s), 0 running") {
 		t.Errorf("list: %+v, %v", list, err)
 	}

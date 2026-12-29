@@ -632,6 +632,12 @@ func runPromptTurn(ctx context.Context, turn PromptTurn, ps *piSessionState, str
 		<-ps.sess.Idle()
 		close(gone)
 	})()
+	// The client went away mid-turn: end the input before returning, or its
+	// tools keep running and the rest of its events open the next prompt.
+	abandon := func() {
+		ps.sess.Stop(run.StopUser)
+		<-ps.sess.Idle()
+	}
 	for {
 		var ev run.Event
 		select {
@@ -645,6 +651,7 @@ func runPromptTurn(ctx context.Context, turn PromptTurn, ps *piSessionState, str
 		}
 		if text, ok := run.NoticeText(ev); ok {
 			if err := stream.OnNotice(ctx, text); err != nil {
+				abandon()
 				return PromptResult{}, fmt.Errorf("stream notice: %w", err)
 			}
 			continue
@@ -652,6 +659,7 @@ func runPromptTurn(ctx context.Context, turn PromptTurn, ps *piSessionState, str
 		switch ev.Kind {
 		case run.KindEvent:
 			if err := stream.OnEvent(ctx, ev.Session); err != nil {
+				abandon()
 				return PromptResult{}, fmt.Errorf("stream event: %w", err)
 			}
 		case run.KindTurnEnd:

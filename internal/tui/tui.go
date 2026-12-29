@@ -189,9 +189,10 @@ type model struct {
 
 	// approval is the permission question awaiting a key; undo is a /undo
 	// awaiting confirmation; cp takes the per-turn file checkpoints.
-	approval *approvalAsk
-	undo     *undoState
-	cp       *checkpointer
+	approval       *approvalAsk
+	undo           *undoState
+	heldBackground []tools.BackgroundResult // finished while /undo was open; see finishUndo
+	cp             *checkpointer
 	// pendingNote is told to the model with the next prompt (after /undo).
 	pendingNote string
 
@@ -1125,6 +1126,9 @@ func (m *model) handleInputSubmit(msg InputSubmitMsg) (tea.Model, tea.Cmd, bool)
 		// effect at the turn boundary, which is what stopping a loop means anyway.
 		if m.running && !isGoalControlCommand(msg.Text) {
 			return m, nil, true
+		}
+		if m.undo != nil {
+			return m, m.setFlash("/undo is still running; try again when it is done"), true
 		}
 		model, cmd := m.handleSlashCommand(msg.Text)
 		return model, cmd, true
