@@ -49,28 +49,30 @@ func HashContent(content string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// DrawerHashes returns id → content_hash for every drawer in a wing.
+// DrawerHashes returns the content hash and vector length of every drawer in a
+// wing, by id.
 //
 // This is what makes mining incremental: the miner looks up each chunk's ID,
 // compares the stored hash with the hash of the chunk it just read, and only
 // embeds the ones that differ. Rows written before the content_hash migration
 // carry ” and so never match, which forces exactly one re-embed and records
 // their hash.
-func (s *SQLitePalaceStore) DrawerHashes(ctx context.Context, wing string) (map[string]string, error) {
+func (s *SQLitePalaceStore) DrawerHashes(ctx context.Context, wing string) (map[string]StoredChunk, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, content_hash FROM drawers WHERE wing = ?`, wing)
+		`SELECT id, content_hash, COALESCE(length(embedding), 0) / 4 FROM drawers WHERE wing = ?`, wing)
 	if err != nil {
 		return nil, fmt.Errorf("palace: drawer hashes: %w", err)
 	}
 	defer rows.Close()
 
-	hashes := make(map[string]string)
+	hashes := make(map[string]StoredChunk)
 	for rows.Next() {
-		var id, hash string
-		if err := rows.Scan(&id, &hash); err != nil {
+		var id string
+		var c StoredChunk
+		if err := rows.Scan(&id, &c.Hash, &c.Dims); err != nil {
 			return nil, fmt.Errorf("palace: scan drawer hash: %w", err)
 		}
-		hashes[id] = hash
+		hashes[id] = c
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("palace: drawer hashes: %w", err)

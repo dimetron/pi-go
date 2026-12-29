@@ -176,6 +176,12 @@ type EmbeddingRow struct {
 	Embedding []float32
 }
 
+// StoredChunk is what the miner compares to decide whether a chunk is current.
+type StoredChunk struct {
+	Hash string // HashContent of the content; empty on rows from before the column
+	Dims int    // length of the stored vector; 0 when there is none
+}
+
 // PalaceStatus is an aggregate status of the entire palace.
 type PalaceStatus struct {
 	DrawerCount int      `json:"drawer_count"`

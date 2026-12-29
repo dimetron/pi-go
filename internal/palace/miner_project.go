@@ -239,11 +239,11 @@ func dropUnchangedChunks(ctx context.Context, cfg *MineConfig, palace *Palace, w
 		return allChunks
 	}
 
+	dims := embedderDims(palace.embedder)
 	kept := allChunks[:0]
 	for _, c := range allChunks {
 		id := GenerateDrawerID(c.wing, c.room, c.relPath, c.chunkIdx, c.content)
-		if prev := existing[id]; prev != "" && (prev == HashContent(c.content) ||
-			palace.embedder == nil && prev == unembeddedHash(c.content)) {
+		if prev := existing[id]; prev.Hash == HashContent(c.content) && vectorIsCurrent(palace.embedder, prev.Dims, dims) {
 			result.Skipped++
 			continue
 		}
@@ -253,6 +253,29 @@ func dropUnchangedChunks(ctx context.Context, cfg *MineConfig, palace *Palace, w
 		slog.Info("mine: skipping unchanged chunks", "skipped", skipped, "to_embed", len(kept))
 	}
 	return kept
+}
+
+// embedderDims returns the vector length e produces, or 0 when it is unknown.
+func embedderDims(e Embedder) int {
+	if e == nil {
+		return 0
+	}
+	vecs, err := e.Embed([]string{"dimensions"})
+	if err != nil || len(vecs) == 0 {
+		return 0
+	}
+	return len(vecs[0])
+}
+
+// vectorIsCurrent reports whether a stored vector of length stored can be kept.
+// Without an embedder there is nothing better to replace it with. With one, a
+// chunk mined without a vector, or with a model of another vector length, is
+// embedded again: neither can be compared with a query.
+func vectorIsCurrent(e Embedder, stored, want int) bool {
+	if e == nil {
+		return true
+	}
+	return stored > 0 && (want == 0 || stored == want)
 }
 
 // embedChunks embeds every chunk in batches and returns the
@@ -313,14 +336,6 @@ func embedChunks(palace *Palace, cfg *MineConfig, allChunks []chunkJob) [][]floa
 	return embeddings
 }
 
-// unembeddedHash is the content hash recorded for a drawer mined without a
-// vector, in keyword-only mode or because its batch failed. It never matches
-// HashContent, so the next run that has an embedder embeds the chunk instead of
-// skipping it as unchanged.
-func unembeddedHash(content string) string {
-	return "unembedded:" + HashContent(content)
-}
-
 // buildDrawers turns chunks and their vectors into drawers, dropping any
 // duplicate ID produced within the same run.
 func buildDrawers(allChunks []chunkJob, embeddings [][]float32, result *MineResult) []*Drawer {
@@ -332,11 +347,6 @@ func buildDrawers(allChunks []chunkJob, embeddings [][]float32, result *MineResu
 		var embedding []float32
 		if i < len(embeddings) {
 			embedding = embeddings[i]
-		}
-
-		hash := HashContent(chunk.content)
-		if len(embedding) == 0 {
-			hash = unembeddedHash(chunk.content)
 		}
 
 		id := GenerateDrawerID(chunk.wing, chunk.room, chunk.relPath, chunk.chunkIdx, chunk.content)
@@ -359,7 +369,7 @@ func buildDrawers(allChunks []chunkJob, embeddings [][]float32, result *MineResu
 			CreatedAt:  now,
 			// Recorded so the next run can recognize this chunk as unchanged and
 			// skip re-embedding it.
-			ContentHash: hash,
+			ContentHash: HashContent(chunk.content),
 		})
 	}
 	return drawers

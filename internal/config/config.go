@@ -192,8 +192,9 @@ type PalaceConfig struct {
 	// default (http://localhost:11434).
 	OllamaURL string `json:"ollama_url,omitempty"`
 	// OllamaModel overrides the embedding model. Empty uses the palace default.
-	// Changing it invalidates every stored vector — embeddings from different
-	// models are not comparable — so a change means re-running `pi memory mine`.
+	// Embeddings from different models are not comparable. `pi memory mine`
+	// replaces stored vectors of another length; between models with the same
+	// length, run `pi memory clear` first.
 	OllamaModel string `json:"ollama_model,omitempty"`
 	// KeywordOnly turns embeddings off: no Ollama, search by keyword (BM25).
 	KeywordOnly bool `json:"keyword_only,omitempty"`
