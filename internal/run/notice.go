@@ -8,7 +8,7 @@ import "fmt"
 // exhausted, recovering, retrying or compacted run reads the same everywhere.
 func NoticeText(ev Event) (string, bool) {
 	switch ev.Kind {
-	case KindRetrying, KindRecovering, KindBudgetExhausted, KindTruncated, KindEmpty:
+	case KindRetrying, KindRecovering, KindBudgetExhausted, KindTruncated, KindEmpty, KindChecked:
 		return ev.Text, ev.Text != ""
 	case KindCompacted:
 		return fmt.Sprintf("The context window was full; history compacted (%s). Resuming.", ev.Text), true

@@ -9,6 +9,11 @@
 // deleting files created since. Ignored files are never stored and so never
 // touched.
 //
+// The store borrows the project's own git objects (objects/info/alternates), so
+// a snapshot writes only content git does not have yet. A `git gc` in the
+// project can remove a borrowed object that nothing else refers to; Restore
+// checks that every object it needs is there before it changes a file.
+//
 // Nothing here writes to stdout or stderr: git output is captured.
 package checkpoint
 
@@ -76,6 +81,10 @@ const (
 	DefaultMaxStoreBytes        = 2 << 30
 	DefaultFirstSnapshotTimeout = 5 * time.Second
 	DefaultSnapshotTimeout      = 60 * time.Second
+
+	// maxSlowFirst is how many times the first snapshot may time out before the
+	// store gives up. One slow attempt can just mean a busy machine.
+	maxSlowFirst = 3
 )
 
 // Config configures a Store. Zero limits mean the defaults.
@@ -143,8 +152,9 @@ type Store struct {
 	project string
 	env     []string
 
-	mu       sync.Mutex
-	disabled *DisabledError
+	mu        sync.Mutex
+	disabled  *DisabledError
+	slowFirst int // first snapshots that timed out
 }
 
 var treeRE = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
@@ -287,6 +297,9 @@ func (s *Store) init(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := s.borrowObjects(ctx); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Join(s.dir, "info"), 0o700); err != nil {
 		return err
 	}
@@ -294,6 +307,35 @@ func (s *Store) init(ctx context.Context) error {
 	// they are, never run a clean filter (LFS) or convert line endings.
 	return os.WriteFile(filepath.Join(s.dir, "info", "attributes"),
 		[]byte("* -text -filter -ident -working-tree-encoding\n"), 0o600)
+}
+
+// borrowObjects lets the store read the project's objects, so that git add
+// writes only what the project does not have. Without it the first snapshot
+// copies every file. It is an optimization: when the project's object directory
+// cannot be used the store keeps its own copies.
+func (s *Store) borrowObjects(ctx context.Context) error {
+	out, err := s.run(ctx, s.project, nil, "rev-parse", "--git-path", "objects")
+	if err != nil {
+		return ctx.Err()
+	}
+	dir := strings.TrimSuffix(strings.TrimSuffix(string(out), "\n"), "\r")
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(s.project, dir)
+	}
+	if fi, statErr := os.Stat(dir); statErr != nil || !fi.IsDir() || strings.ContainsAny(dir, "\n\r") {
+		return nil //nolint:nilerr // not usable: keep own copies
+	}
+	// Objects of another hash cannot be shared.
+	theirs, err1 := s.run(ctx, s.project, nil, "rev-parse", "--show-object-format")
+	ours, err2 := s.run(ctx, s.dir, nil, "--git-dir="+s.dir, "rev-parse", "--show-object-format")
+	if err1 != nil || err2 != nil || !bytes.Equal(theirs, ours) {
+		return ctx.Err()
+	}
+	info := filepath.Join(s.dir, "objects", "info")
+	if err := os.MkdirAll(info, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(info, "alternates"), []byte(filepath.ToSlash(dir)+"\n"), 0o600)
 }
 
 // scan is the enumeration of the project for one snapshot.
@@ -463,8 +505,10 @@ func (s *Store) snapshotLocked(ctx context.Context) (Snapshot, error) {
 	if tctx.Err() != nil && ctx.Err() == nil { // our time box, not the caller's cancel
 		_ = os.Remove(filepath.Join(s.dir, "index.lock"))
 		if first {
-			s.disabled = &DisabledError{Reason: ReasonSlowSnapshot, Detail: timeout.String()}
-			return Snapshot{}, s.disabled
+			if s.slowFirst++; s.slowFirst >= maxSlowFirst {
+				s.disabled = &DisabledError{Reason: ReasonSlowSnapshot, Detail: fmt.Sprintf("%s, %d times", timeout, s.slowFirst)}
+				return Snapshot{}, s.disabled
+			}
 		}
 		return Snapshot{}, fmt.Errorf("checkpoint: snapshot timed out after %s", timeout)
 	}
@@ -567,6 +611,34 @@ func (s *Store) diff(ctx context.Context, cur, target string) ([]Change, error) 
 	return changes, nil
 }
 
+// checkObjects reports an error unless the content of every file that a restore
+// from cur to target writes can still be read.
+func (s *Store) checkObjects(ctx context.Context, cur, target string) error {
+	out, err := s.store(ctx, nil, "diff-tree", "-r", "-z", "--no-renames", "--raw", "--no-abbrev", cur, target)
+	if err != nil {
+		return err
+	}
+	var ids bytes.Buffer
+	parts := strings.Split(string(out), "\x00")
+	for i := 0; i+1 < len(parts); i += 2 {
+		// ":<old mode> <new mode> <old id> <new id> <status>"
+		if f := strings.Fields(parts[i]); len(f) == 5 && f[4] != "D" {
+			ids.WriteString(f[3] + "\n")
+		}
+	}
+	if ids.Len() == 0 {
+		return nil
+	}
+	out, err = s.store(ctx, ids.Bytes(), "cat-file", "--batch-check")
+	if err != nil {
+		return err
+	}
+	if n := strings.Count(string(out), " missing\n"); n > 0 {
+		return fmt.Errorf("checkpoint: %d file(s) of this checkpoint were removed from the project's git objects (git gc); nothing was changed", n)
+	}
+	return nil
+}
+
 // Preview lists the files Restore(tree) would change, without changing any.
 func (s *Store) Preview(ctx context.Context, tree string) (Preview, error) {
 	s.mu.Lock()
@@ -614,6 +686,9 @@ func (s *Store) Restore(ctx context.Context, tree string) (Result, error) {
 	}
 	all, err := s.diff(ctx, cur.Tree, tree)
 	if err != nil {
+		return Result{Undo: cur}, err
+	}
+	if err := s.checkObjects(ctx, cur.Tree, tree); err != nil {
 		return Result{Undo: cur}, err
 	}
 	changes := s.filterChanges(tree, all)

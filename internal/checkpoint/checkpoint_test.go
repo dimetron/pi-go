@@ -393,6 +393,13 @@ func TestThresholds(t *testing.T) {
 func TestFirstSnapshotTimeBoxDisablesStore(t *testing.T) {
 	p := newRepo(t)
 	s := open(t, p, func(c *Config) { c.FirstSnapshotTimeout = time.Nanosecond })
+	for range maxSlowFirst - 1 {
+		if _, err := s.Snapshot(context.Background()); err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("err = %v, want a timeout", err)
+		} else if _, off := Disabled(err); off {
+			t.Fatalf("one slow snapshot disabled the store: %v", err)
+		}
+	}
 	_, err := s.Snapshot(context.Background())
 	if d, ok := Disabled(err); !ok || d.Reason != ReasonSlowSnapshot {
 		t.Fatalf("err = %v", err)

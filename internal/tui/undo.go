@@ -19,11 +19,12 @@ import (
 type checkpointer struct {
 	store *checkpoint.Store
 
-	mu     sync.Mutex
-	stack  []turnCheckpoint
-	redo   *checkpoint.Snapshot // state before the last restore; /undo redo returns to it
-	off    bool                 // the store disabled itself; stop trying
-	warned map[string]bool
+	mu      sync.Mutex
+	stack   []turnCheckpoint
+	redo    *checkpoint.Snapshot // state before the last restore; /undo redo returns to it
+	off     bool                 // the store disabled itself; stop trying
+	warned  map[string]bool
+	lastErr string // why the last snapshot failed
 }
 
 type turnCheckpoint struct {
@@ -55,6 +56,7 @@ func (c *checkpointer) take(ctx context.Context, prompt string) (notices []strin
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err != nil {
+		c.lastErr = err.Error()
 		if d, ok := checkpoint.Disabled(err); ok {
 			c.off = true
 			return []string{d.Error() + " — /undo is unavailable from now on"}
@@ -68,6 +70,33 @@ func (c *checkpointer) take(ctx context.Context, prompt string) (notices []strin
 	c.stack = append(c.stack, turnCheckpoint{snap: snap, prompt: prompt})
 	c.redo = nil // a new turn changes the files: the old redo point is stale
 	return c.noticesFor(snap)
+}
+
+// takeRecorded is take with the result, duration and file count recorded.
+func (c *checkpointer) takeRecorded(ctx context.Context, prompt string, record statsFunc) []string {
+	if c == nil {
+		record.add("checkpoint", map[string]any{"result": "unavailable"})
+		return nil
+	}
+	c.mu.Lock()
+	off, before := c.off, len(c.stack)
+	c.mu.Unlock()
+	if off {
+		record.add("checkpoint", map[string]any{"result": "off"})
+		return nil
+	}
+	start := time.Now()
+	notices := c.take(ctx, prompt)
+	data := map[string]any{"result": "ok", "duration_ms": time.Since(start).Milliseconds()}
+	c.mu.Lock()
+	if len(c.stack) > before {
+		data["files"] = c.stack[len(c.stack)-1].snap.Files
+	} else {
+		data["result"], data["error"] = "failed", c.lastErr
+	}
+	c.mu.Unlock()
+	record.add("checkpoint", data)
+	return notices
 }
 
 // noticesFor reports what a snapshot left out, once per path set.

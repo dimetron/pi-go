@@ -797,6 +797,31 @@ func (s *FileService) SetSessionTitle(sessionID, title string) error {
 	return writeMeta(filepath.Join(s.baseDir, sessionID), &sess.meta)
 }
 
+// RecordStats appends a pi-go stats record (event names what was measured) to the
+// session's ATIF v2.0 events document. The record is not part of the history.
+func (s *FileService) RecordStats(sessionID, event string, data map[string]any) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sess, ok := s.sessions[sessionID]
+	if !ok {
+		loaded, err := s.loadSessionUnchecked(sessionID)
+		if err != nil {
+			return err
+		}
+		sess = loaded
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.atifEvents == nil {
+		return nil
+	}
+	now := time.Now()
+	rec := map[string]any{"event": event, "time": now.UTC().Format(time.RFC3339Nano)}
+	maps.Copy(rec, data)
+	return sess.atifEvents.AppendExtension(now, rec)
+}
+
 // SetSessionWorkDir records the working directory a session runs in and
 // persists it to meta.json. Create captures the process's own cwd, which is
 // right for the CLI but not for a server that hosts sessions for directories
