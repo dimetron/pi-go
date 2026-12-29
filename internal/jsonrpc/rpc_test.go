@@ -578,15 +578,18 @@ func TestServerPromptWithSessionID(t *testing.T) {
 }
 
 // waitForSocket waits for the socket file to appear.
+// waitForSocket waits until the server accepts connections. The socket file alone
+// is not enough: it exists from bind, just before the server listens.
 func waitForSocket(t *testing.T, path string) {
 	t.Helper()
 	for i := 0; i < 50; i++ {
-		if _, err := os.Stat(path); err == nil {
+		if conn, err := net.Dial("unix", path); err == nil {
+			_ = conn.Close()
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("socket %s did not appear", path)
+	t.Fatalf("socket %s did not accept connections", path)
 }
 
 func TestServerSessionList(t *testing.T) {
