@@ -182,7 +182,15 @@ jobs:
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+          # As released; the default would link the native build against glibc.
+          CGO_ENABLED: "0"
         run: go build -o pi ./cmd/pi
+      - name: Check the binary is static
+        if: matrix.goos == 'linux'
+        run: go run ./hack/staticgate pi
+      - name: Run on Alpine (musl)
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: docker run --rm -v "$PWD/pi:/usr/bin/pi:ro" alpine:3 pi --version
       - name: Verify binary
         if: matrix.goos == 'linux'
         run: ./pi --help || true

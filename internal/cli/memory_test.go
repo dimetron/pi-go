@@ -6,6 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/dimetron/pi-go/internal/config"
+	"github.com/dimetron/pi-go/internal/palace"
+	"github.com/dimetron/pi-go/internal/testenv"
 )
 
 func TestMemoryCmd_SubcommandsRegistered(t *testing.T) {
@@ -16,7 +20,7 @@ func TestMemoryCmd_SubcommandsRegistered(t *testing.T) {
 		subcommands[sub.Name()] = true
 	}
 
-	for _, name := range []string{"model", "init", "status", "mine", "search", "kg", "wake-up", "recent", "clear"} {
+	for _, name := range []string{"init", "status", "mine", "search", "kg", "wake-up", "recent", "clear"} {
 		if !subcommands[name] {
 			t.Errorf("missing subcommand %q", name)
 		}
@@ -63,29 +67,6 @@ func TestMemoryClear_Canceled(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("database was removed after cancellation: %v", err)
-	}
-}
-
-func TestMemoryModelCmd_SubcommandsRegistered(t *testing.T) {
-	cmd := newMemoryModelCmd()
-
-	subcommands := make(map[string]bool)
-	for _, sub := range cmd.Commands() {
-		subcommands[sub.Name()] = true
-	}
-
-	for _, name := range []string{"download", "status"} {
-		if !subcommands[name] {
-			t.Errorf("missing subcommand %q", name)
-		}
-	}
-}
-
-func TestMemoryModelStatus_NoModel(t *testing.T) {
-	// Point to a nonexistent path so it reports "not downloaded".
-	err := runMemoryModelStatus(t.TempDir())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
@@ -222,4 +203,75 @@ func TestNewMemoryStatusCmd_RunE(t *testing.T) {
 	_ = captureStdout(t, func() {
 		_ = cmd.Execute()
 	})
+}
+
+// Every subcommand opens the palace with the user's embedder settings, so
+// keyword_only keeps all of them away from Ollama.
+func TestPalaceOptions_HonorsKeywordOnly(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	if err := os.MkdirAll(filepath.Join(home, ".pi-go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".pi-go", "config.json"),
+		[]byte(`{"palace":{"keyword_only":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := palace.DefaultConfig()
+	for _, opt := range palaceOptions("/db") {
+		opt(&cfg)
+	}
+	if cfg.UseOllama || cfg.DBPath != "/db" {
+		t.Errorf("UseOllama = %v, DBPath = %q; want false, /db", cfg.UseOllama, cfg.DBPath)
+	}
+}
+
+// TestMemoryKeywordOnlyEndToEnd mines a project with no embedder configured and
+// then opens the result the way a session does.
+func TestMemoryKeywordOnlyEndToEnd(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	project := t.TempDir()
+	for path, content := range map[string]string{
+		filepath.Join(home, ".pi-go", "config.json"): `{"palace":{"enabled":true,"keyword_only":true}}`,
+		filepath.Join(project, "README.md"):          "The quokka scheduler retries failed jobs three times before giving up on them.\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cmd := newRootCmd()
+	cmd.SetArgs([]string{"memory", "mine", project})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("memory mine: %v", err)
+	}
+
+	enabled := true
+	dbPath := filepath.Join(project, ".pi-go", "palace.db")
+	if err := runMemoryStatus(dbPath); err != nil {
+		t.Errorf("memory status: %v", err)
+	}
+	cfg := config.Config{Palace: &config.PalaceConfig{Enabled: &enabled, KeywordOnly: true, DBPath: dbPath}}
+	tools, _, closePalace := setupPalace(cfg, nil)
+	t.Cleanup(closePalace)
+	if len(tools) == 0 {
+		t.Error("a mined palace registered no tools")
+	}
+}
+
+func TestPalaceDBPath(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	if got, want := palaceDBPath(&config.Config{}), filepath.Join(home, ".pi-go", "palace.db"); got != want {
+		t.Errorf("default = %q, want %q", got, want)
+	}
+	cfg := &config.Config{Palace: &config.PalaceConfig{DBPath: "/custom.db"}}
+	if got := palaceDBPath(cfg); got != "/custom.db" {
+		t.Errorf("configured = %q, want /custom.db", got)
+	}
 }

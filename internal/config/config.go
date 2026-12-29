@@ -185,9 +185,8 @@ type Config struct {
 
 // PalaceConfig holds settings for the MemPalace memory system.
 type PalaceConfig struct {
-	Enabled   *bool  `json:"enabled,omitempty"`
-	DBPath    string `json:"db_path,omitempty"`
-	ModelPath string `json:"model_path,omitempty"`
+	Enabled *bool  `json:"enabled,omitempty"`
+	DBPath  string `json:"db_path,omitempty"`
 
 	// OllamaURL overrides the embedding daemon address. Empty uses the palace
 	// default (http://localhost:11434).
@@ -196,8 +195,17 @@ type PalaceConfig struct {
 	// Changing it invalidates every stored vector — embeddings from different
 	// models are not comparable — so a change means re-running `pi memory mine`.
 	OllamaModel string `json:"ollama_model,omitempty"`
-	// LocalEmbedder forces the slower in-process model instead of Ollama.
+	// KeywordOnly turns embeddings off: no Ollama, search by keyword (BM25).
+	KeywordOnly bool `json:"keyword_only,omitempty"`
+	// LocalEmbedder is deprecated: it selected an in-process model that no
+	// longer exists. It now means KeywordOnly, so that a config which opted out
+	// of Ollama does not start requiring it.
 	LocalEmbedder bool `json:"local_embedder,omitempty"`
+}
+
+// EmbeddingsDisabled reports whether the palace should search by keyword only.
+func (c *PalaceConfig) EmbeddingsDisabled() bool {
+	return c != nil && (c.KeywordOnly || c.LocalEmbedder)
 }
 
 // CompactorConfig holds user-overridable compaction settings.

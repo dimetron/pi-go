@@ -21,8 +21,8 @@ func newMemorySearchCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "search <query>",
 		Short: "Search palace drawers",
-		Long: `Performs semantic search (if the embedding model is loaded) or FTS5 keyword
-search against the palace. Results include similarity score, wing, room, and
+		Long: `Performs FTS5 keyword search (BM25), combined with semantic search when the
+Ollama embedding model is available, against the palace. Results include similarity score, wing, room, and
 a content preview.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -43,10 +43,7 @@ func runMemorySearch(query, dbPath, wing, room string, limit int) error {
 		dbPath = filepath.Join(".pi-go", "palace.db")
 	}
 
-	p, err := palace.New(
-		palace.WithDBPath(dbPath),
-		palace.WithModelPath(defaultPalaceModelPath()),
-	)
+	p, err := palace.New(palaceOptions(dbPath)...)
 	if err != nil {
 		return fmt.Errorf("opening palace: %w", err)
 	}

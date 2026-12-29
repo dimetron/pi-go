@@ -264,20 +264,16 @@ func TestSetupMemoryOpensAndCloses(t *testing.T) {
 	closeFn()
 }
 
-func TestPalacePaths(t *testing.T) {
+func TestPalaceDBPath(t *testing.T) {
 	home := isolate(t)
 
-	dbPath, modelPath := palacePaths(config.Config{})
-	if dbPath != filepath.Join(home, ".pi-go", "palace.db") {
-		t.Errorf("default palace db = %q", dbPath)
-	}
-	if !strings.Contains(modelPath, "MiniLM") {
-		t.Errorf("default model path = %q, want the bundled embedder", modelPath)
+	if got := palaceDBPath(config.Config{}); got != filepath.Join(home, ".pi-go", "palace.db") {
+		t.Errorf("default palace db = %q", got)
 	}
 
-	cfg := config.Config{Palace: &config.PalaceConfig{DBPath: "/tmp/p.db", ModelPath: "/tmp/m"}}
-	if got, gotModel := palacePaths(cfg); got != "/tmp/p.db" || gotModel != "/tmp/m" {
-		t.Errorf("palacePaths(custom) = %q, %q", got, gotModel)
+	cfg := config.Config{Palace: &config.PalaceConfig{DBPath: "/tmp/p.db"}}
+	if got := palaceDBPath(cfg); got != "/tmp/p.db" {
+		t.Errorf("palaceDBPath(custom) = %q", got)
 	}
 }
 

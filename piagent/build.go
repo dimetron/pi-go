@@ -285,22 +285,16 @@ func memoryContext(ctx context.Context, store memory.Store, cfg config.Config, p
 	return "\n\n" + out
 }
 
-// palacePaths resolves the palace database and embedding model locations.
-func palacePaths(cfg config.Config) (dbPath, modelPath string) {
-	if cfg.Palace != nil {
-		dbPath, modelPath = cfg.Palace.DBPath, cfg.Palace.ModelPath
+// palaceDBPath returns the configured palace database path, or the default.
+func palaceDBPath(cfg config.Config) string {
+	if cfg.Palace != nil && cfg.Palace.DBPath != "" {
+		return cfg.Palace.DBPath
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return dbPath, modelPath
+		return ""
 	}
-	if dbPath == "" {
-		dbPath = filepath.Join(home, ".pi-go", "palace.db")
-	}
-	if modelPath == "" {
-		modelPath = filepath.Join(home, ".pi-go", "models", "KnightsAnalytics_all-MiniLM-L6-v2")
-	}
-	return dbPath, modelPath
+	return filepath.Join(home, ".pi-go", "palace.db")
 }
 
 // palaceHasContent reports whether the palace holds at least one drawer. A
@@ -330,7 +324,7 @@ func setupPalace(o options, cfg config.Config, worker *memory.Worker) ([]adktool
 	if !o.palaceEnabled {
 		return nil, "", noop
 	}
-	dbPath, modelPath := palacePaths(cfg)
+	dbPath := palaceDBPath(cfg)
 	if dbPath == "" {
 		return nil, "", noop
 	}
@@ -338,7 +332,11 @@ func setupPalace(o options, cfg config.Config, worker *memory.Worker) ([]adktool
 		return nil, "", noop
 	}
 
-	p, err := palace.New(palace.WithDBPath(dbPath), palace.WithModelPath(modelPath))
+	opts := []palace.Option{palace.WithDBPath(dbPath)}
+	if cfg.Palace.EmbeddingsDisabled() {
+		opts = append(opts, palace.WithKeywordOnly())
+	}
+	p, err := palace.New(opts...)
 	if err != nil {
 		slog.Warn("piagent: palace disabled", "error", err)
 		return nil, "", noop

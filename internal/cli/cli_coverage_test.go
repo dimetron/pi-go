@@ -668,47 +668,6 @@ func TestFindMemoryDB_EmptyProject(t *testing.T) {
 // runMemoryModelStatus
 // -----------------------------------------------------------------------
 
-func TestRunMemoryModelStatus_NoModel(t *testing.T) {
-	dir := t.TempDir()
-
-	output := captureStdout(t, func() {
-		err := runMemoryModelStatus(dir)
-		if err != nil {
-			t.Fatalf("runMemoryModelStatus: %v", err)
-		}
-	})
-	if output == "" {
-		t.Error("expected status output")
-	}
-}
-
-func TestRunMemoryModelStatus_WithModel(t *testing.T) {
-	dir := t.TempDir()
-	modelDir := filepath.Join(dir, "sentence-transformers_all-MiniLM-L6-v2")
-	os.MkdirAll(modelDir, 0o755)
-	os.WriteFile(filepath.Join(modelDir, "model.onnx"), []byte("fake model data"), 0o644)
-
-	output := captureStdout(t, func() {
-		err := runMemoryModelStatus(dir)
-		if err != nil {
-			t.Fatalf("runMemoryModelStatus: %v", err)
-		}
-	})
-	if output == "" {
-		t.Error("expected status output")
-	}
-}
-
-func TestRunMemoryModelStatus_DefaultPath(t *testing.T) {
-	// With empty path, uses ~/.pi-go/models/
-	output := captureStdout(t, func() {
-		_ = runMemoryModelStatus("")
-	})
-	if output == "" {
-		t.Error("expected status output")
-	}
-}
-
 // -----------------------------------------------------------------------
 // runMemoryStatus
 // -----------------------------------------------------------------------
@@ -867,32 +826,22 @@ func TestNewServeCmd_Flags(t *testing.T) {
 }
 
 // -----------------------------------------------------------------------
-// palaceConfigFromCLI
+// palaceDBPath
 // -----------------------------------------------------------------------
 
-func TestPalaceConfigFromCLI_NilPalace(t *testing.T) {
+func TestPalaceDBPath_NilPalace(t *testing.T) {
 	// With nil Palace config, should use defaults
-	cfg := palaceConfigFromCLI(&config.Config{})
-	if cfg.DBPath == "" {
-		t.Error("expected non-empty default DBPath")
-	}
-	if cfg.ModelPath == "" {
-		t.Error("expected non-empty default ModelPath")
+	if palaceDBPath(&config.Config{}) == "" {
+		t.Error("expected a non-empty default path")
 	}
 }
 
-func TestPalaceConfigFromCLI_WithConfig(t *testing.T) {
-	cfg := palaceConfigFromCLI(&config.Config{
-		Palace: &config.PalaceConfig{
-			DBPath:    "/custom/palace.db",
-			ModelPath: "/custom/model",
-		},
+func TestPalaceDBPath_WithConfig(t *testing.T) {
+	got := palaceDBPath(&config.Config{
+		Palace: &config.PalaceConfig{DBPath: "/custom/palace.db"},
 	})
-	if cfg.DBPath != "/custom/palace.db" {
-		t.Errorf("DBPath = %q, want /custom/palace.db", cfg.DBPath)
-	}
-	if cfg.ModelPath != "/custom/model" {
-		t.Errorf("ModelPath = %q, want /custom/model", cfg.ModelPath)
+	if got != "/custom/palace.db" {
+		t.Errorf("palaceDBPath() = %q, want /custom/palace.db", got)
 	}
 }
 
@@ -912,17 +861,3 @@ func TestNewMemoryMineCmd_Flags(t *testing.T) {
 // -----------------------------------------------------------------------
 // newMemoryModelCmd structure
 // -----------------------------------------------------------------------
-
-func TestNewMemoryModelCmd_Subcommands(t *testing.T) {
-	cmd := newMemoryModelCmd()
-	names := make(map[string]bool)
-	for _, sub := range cmd.Commands() {
-		names[sub.Name()] = true
-	}
-	if !names["download"] {
-		t.Error("missing 'download' subcommand")
-	}
-	if !names["status"] {
-		t.Error("missing 'status' subcommand")
-	}
-}

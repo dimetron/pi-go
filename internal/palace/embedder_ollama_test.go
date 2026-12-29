@@ -133,12 +133,12 @@ func TestEmbedderAvailability_ReportsOllamaFailure(t *testing.T) {
 	}
 }
 
-func TestEmbedderAvailability_LocalBackendWithoutModel(t *testing.T) {
+func TestEmbedderAvailability_KeywordOnlyNeedsNoBackend(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.UseOllama = false
-	cfg.ModelPath = ""
+	cfg.OllamaURL = "http://127.0.0.1:1"
 
-	if err := EmbedderAvailability(cfg); err == nil {
-		t.Error("expected an error when no local model is configured")
+	if err := EmbedderAvailability(cfg); err != nil {
+		t.Errorf("keyword-only mode must not contact ollama: %v", err)
 	}
 }

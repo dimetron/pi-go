@@ -8,10 +8,9 @@ builds:
   - main: ./cmd/pi
     binary: pi
     env:
+      # Also needed for musl: the linux binaries must stay fully static, which
+      # the release workflow checks with hack/staticgate.
       - CGO_ENABLED=0
-      # No GOEXPERIMENT=simd: Go 1.27 changed the simd/archsimd intrinsics API
-      # and gomlx/compute's amd64 kernels (gated on goexperiment.simd) do not
-      # compile against it yet. The kernels' benefit was noise anyway.
     ldflags:
       - -s -w
       - -X github.com/dimetron/pi-go/internal/cli.Version={{.Version}}
@@ -34,6 +33,28 @@ archives:
     format_overrides:
       - goos: windows
         formats: [zip]
+
+# Alpine packages, wrapping the same static binary as the linux archives.
+# The packages are unsigned, so `apk add` needs --allow-untrusted; install.sh
+# checks them against checksums.txt first.
+nfpms:
+  - id: apk
+    package_name: pi-go
+    file_name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    formats: [apk]
+    vendor: pi-go
+    maintainer: pi-go maintainers <https://github.com/dimetron/pi-go>
+    homepage: https://github.com/dimetron/pi-go
+    description: An extensible AI coding agent
+    license: MIT
+    bindir: /usr/bin
+    # The shell tool runs `bash -c` and the git tools run `git`; Alpine ships
+    # neither by default.
+    dependencies:
+      - bash
+      - git
+      - ca-certificates
 
 # Per-archive SBOMs, cataloged by syft from the archive's contents. The sbom
 # pipe runs before the checksum pipe, so every `*.sbom.json` ends up both in

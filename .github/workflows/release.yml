@@ -134,6 +134,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # A dynamically linked binary would not start on Alpine. Failing here
+      # leaves the release an unpublished draft.
+      - name: Check the linux binaries are static
+        if: steps.check_release.outputs.release_exists == 'false'
+        run: go run ./hack/staticgate dist/*_linux_*/pi
+
       # Attest the archives *and* the raw binaries inside them. install.sh
       # extracts the binary and drops it on the user's PATH, so the archive
       # digest is not the digest anyone ends up running — without the
@@ -150,6 +156,7 @@ jobs:
           subject-path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.apk
             dist/*/pi
             dist/*/pi.exe
 
@@ -164,6 +171,7 @@ jobs:
           subject-path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.apk
             dist/*/pi
             dist/*/pi.exe
           sbom-path: sbom.spdx.json
