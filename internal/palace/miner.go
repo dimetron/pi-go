@@ -15,23 +15,10 @@ import (
 
 // defaultChunkSize is the chunk size for project mining, in characters.
 //
-// It must not exceed what the embedder can actually consume. Embed() truncates
-// every input to maxCharLength (512 chars ≈ the model's 128-token cap), so the
-// previous 1500-char chunks were silently cut down before embedding: measured
-// across this repo, 98% of chunks were truncated and 59.7% of all mined text
-// never reached the model at all. The drawer kept the full 1500 chars, but its
-// vector only described the first third — so most indexed content was invisible
-// to semantic search while appearing to be indexed.
-//
-// 512 is the largest value that still fits: probing the real tokenizer, a
-// 512-char chunk of dense Go source still influences its own embedding (cosine
-// of the full chunk against its first half is 0.80, not ~1.0), which it would
-// not if the tail had been dropped.
-//
-// This produces roughly 3x more chunks than before. That cost is real but it is
-// the price of the index actually covering the corpus; it is offset by the fp32
-// model switch (3.1x faster embedding) and by hash-based incremental mining,
-// which skips unchanged chunks entirely on re-runs.
+// It must stay within what an embedding model reads: text past the model's
+// token limit is dropped before embedding, so the drawer keeps it but semantic
+// search cannot find it. 512 characters fits even models capped at 128 tokens.
+// Changing it changes every chunk, and so re-mines everything.
 const defaultChunkSize = 512
 
 // defaultChunkOverlap keeps the same ~13% overlap ratio the 1500/200 pair had.

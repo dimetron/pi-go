@@ -38,7 +38,6 @@ The key structural difference is priority: pi-go loads **bundled → user (`~/.p
 ├── memory/              # palace.db (Memory Palace), claude-mem.db (observations)
 ├── sops/
 │   └── pdd.md           # custom PDD template (overrides the bundled default)
-├── models/              # local embedding models (downloaded via `pi memory model download`)
 └── log/
     └── YYYY-MM-DD/      # session logs
 ```

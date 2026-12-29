@@ -39,9 +39,7 @@ const (
 
 	// ollamaEmbedBatchSize is how many chunks are sent per /api/embed call.
 	//
-	// Unrelated to embedBatchSize, which is 8 only because gomlx's simplego
-	// backend balloons in memory on larger batches. Ollama has no such problem
-	// and throughput climbs with batch size (measured, embeddinggemma: 41
+	// Throughput climbs with batch size (measured, embeddinggemma: 41
 	// chunks/sec at 8, 72 at 64, 74 at 256, 82 at 512).
 	ollamaEmbedBatchSize = 512
 

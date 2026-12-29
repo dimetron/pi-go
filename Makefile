@@ -1,11 +1,5 @@
 .PHONY: vulncheck build install test test-unit test-integration test-e2e test-all test-coverage test-ollama test-gateway-routes check-cve scan sbom lint vet e2e clean sandbox-run sandbox-log eval-run eval-pin eval-judge eval-tools eval-tools-judge record-pgo cache-clean hooks fetch-models fetch-modelsdev-pricing fetch-ollama-pricing generate-models-md
 
-# No GOEXPERIMENT=simd: Go 1.27 changed the simd/archsimd intrinsics API, and
-# gomlx/compute's amd64 matmul kernels (gated on
-# `//go:build amd64 && goexperiment.simd`) do not compile against it yet.
-# The kernels' measured benefit was noise anyway (6.4 vs 6.6 chunks/sec on an
-# M2 Max), so we drop the experiment until gomlx updates for the new API.
-
 # Build verbosity. `-v` is on by default: it names each package as it compiles,
 # which is the difference between "the build is working through a cold module
 # cache" and "the build is wedged" — the case that matters in a fresh dev
@@ -52,34 +46,6 @@ install:
 hooks:
 	git config core.hooksPath .githooks
 	@echo "hooks installed: pre-commit, commit-msg, post-commit, pre-push (.githooks/)"
-
-# Accelerated build: ONNX Runtime + CoreML (Apple GPU / Neural Engine).
-#
-# OPT-IN ONLY. The default `make build` stays pure Go: no cgo, no native
-# libraries, `go install` works with nothing but a Go toolchain. This target
-# trades that away for roughly 3x faster embedding in `pi memory mine`.
-#
-# One-time setup:
-#   brew install onnxruntime
-#   make deps-accel        # fetches the prebuilt Rust tokenizers static lib
-build-accel: deps-accel
-	CGO_ENABLED=1 \
-	CGO_CFLAGS="-I$$(brew --prefix onnxruntime)/include" \
-	CGO_LDFLAGS="-L$$(brew --prefix onnxruntime)/lib -lonnxruntime -L$$HOME/.pi-go/lib" \
-	go build $(GO_BUILD_FLAGS) -tags ORT -o pi ./cmd/pi
-
-# hugot's ORT/XLA paths statically link the Rust HF tokenizers; only the pure-Go
-# path uses the Go tokenizer. Prebuilt for darwin-arm64.
-deps-accel:
-	@mkdir -p $$HOME/.pi-go/lib
-	@test -f $$HOME/.pi-go/lib/libtokenizers.a || ( \
-	  echo "fetching libtokenizers..." && \
-	  curl -sL -o /tmp/tok.tar.gz https://github.com/daulet/tokenizers/releases/download/v1.27.0/libtokenizers.darwin-arm64.tar.gz && \
-	  tar xzf /tmp/tok.tar.gz -C $$HOME/.pi-go/lib && rm -f /tmp/tok.tar.gz )
-	@echo "accel deps ready (onnxruntime via brew + libtokenizers)"
-
-	go install ./cmd/pi/
-	go install ./cmd/pi-sandbox
 
 run: install
 	pi --model minimax-m3:cloud

@@ -321,17 +321,6 @@ func TestMineConversations_WithProgress(t *testing.T) {
 	}
 }
 
-func TestDetectPlatformOnnxFile(t *testing.T) {
-	result := DetectPlatformOnnxFile()
-	if result == "" {
-		t.Fatal("expected non-empty result")
-	}
-	// Should always return an onnx path
-	if !findSubstr(result, "onnx") {
-		t.Errorf("expected onnx in path, got %q", result)
-	}
-}
-
 func TestReadMempalaceYAML_Valid(t *testing.T) {
 	tmpDir := t.TempDir()
 	yamlContent := `wing: myproject

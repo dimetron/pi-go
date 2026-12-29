@@ -157,11 +157,21 @@ func runUpgrade(cmd *cobra.Command, _ []string) error {
 }
 
 func runUpgradeShell(scriptURL string) error {
-	cmd := exec.Command("sh", "-c", fmt.Sprintf("curl -fsSL %s | bash", scriptURL))
+	cmd := runUpgradeShellCommand(scriptURL)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
+}
+
+// runUpgradeShellCommand builds the shell invocation that upgrades pi-go on
+// Unix. It needs only sh and either curl or wget, because Alpine ships neither
+// bash nor curl. The script is fetched before it is run, rather than piped, so
+// a failed download is an error instead of an empty script that succeeds.
+func runUpgradeShellCommand(scriptURL string) *exec.Cmd {
+	return exec.Command("sh", "-c", fmt.Sprintf(
+		`if command -v curl >/dev/null 2>&1; then s=$(curl -fsSL %[1]s); else s=$(wget -qO- %[1]s); fi && sh -c "$s"`,
+		scriptURL))
 }
 
 func runUpgradePowerShell(scriptURL string) error {

@@ -38,7 +38,7 @@ func TestOllamaSetupError(t *testing.T) {
 		}
 	})
 
-	t.Run("ErrOllamaUnavailable prints both fixes and still wraps", func(t *testing.T) {
+	t.Run("ErrOllamaUnavailable prints every fix and still wraps", func(t *testing.T) {
 		cause := fmt.Errorf("dial tcp: %w", palace.ErrOllamaUnavailable)
 
 		var err error
@@ -59,6 +59,7 @@ func TestOllamaSetupError(t *testing.T) {
 			cfg.OllamaModel,     // which model to pull
 			cfg.OllamaURL,       // where the daemon was expected
 			"palace.ollama_url", // how to change it
+			"keyword_only",      // fix 3: do without
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("stderr guidance missing %q; got:\n%s", want, out)

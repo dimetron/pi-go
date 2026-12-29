@@ -25,7 +25,7 @@ sandboxed tools, integrates LSP, and ships with a process-based subagent system.
 - **LSP** — JSON-RPC client for Go, TypeScript/JS, Python, Rust, and Java, with auto-format and diagnostics hooks
 - **AI Git tools** — Repository overview, file diffs, hunk parsing, and LLM-generated conventional commits (`/commit`)
 - **RPC server** — Unix socket JSON-RPC 2.0 for IDE/editor integration
-- **Memory Palace** — 4-layer contextual memory with SQLite storage, semantic embeddings (all-MiniLM-L6-v2), temporal knowledge graph, and project/conversation miners
+- **Memory Palace** — 4-layer contextual memory with SQLite storage, keyword search (SQLite FTS5, BM25), optional semantic search through Ollama, temporal knowledge graph, and project/conversation miners
 - **Extensions** — Hooks (shell callbacks), skills (`.SKILL.md` instructions), and Model Context Protocol (MCP) servers
 - **Plugin marketplaces** — Install skill bundles from any Claude Code-compatible plugin marketplace, with version tracking and updates (`pi plugin`)
 - **Skills audit** — Security scanning for hidden Unicode characters, BiDi attacks, and supply-chain threats in skill files (`pi audit`)
@@ -73,7 +73,26 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for detailed documentation.
 curl -fsSL https://raw.githubusercontent.com/dimetron/pi-go/main/scripts/install.sh | bash
 ```
 
-This script detects your OS/arch, downloads the latest release binary, and installs it to `/usr/local/bin` (or `~/.local/bin` if needed).
+This script detects your OS/arch, downloads the latest release binary, checks it against the release's `checksums.txt`, and installs it to `~/.local/bin` (override with `INSTALL_DIR`).
+
+**Alpine Linux (musl)**
+
+```sh
+wget -qO- https://raw.githubusercontent.com/dimetron/pi-go/main/scripts/install.sh | sh
+```
+
+The same script, without needing `bash` or `curl`. Run as root it installs the
+release's `.apk` package, which also pulls in `bash` and `git`; as another user,
+or with `INSTALL_DIR` set, it installs the plain binary. The Linux binaries are
+statically linked, so the regular `linux` archives run on musl too. Releases up
+to v0.5.0 have no `.apk` and need glibc.
+
+To install a downloaded package by hand (it is not signed with an apk key, hence
+the flag):
+
+```sh
+apk add --allow-untrusted ./pi-go_<version>_linux_amd64.apk
+```
 
 **Windows**
 
@@ -222,8 +241,8 @@ gh attestation verify ./pi --repo dimetron/pi-go \
 
 #### What is attested, and what is published
 
-Both the release archives **and the raw binaries inside them** are attestation
-subjects. `scripts/install.sh` extracts the binary and puts it on your PATH, so
+The release archives, the `.apk` packages **and the raw binaries inside them** are
+attestation subjects. `scripts/install.sh` extracts the binary and puts it on your PATH, so
 the archive digest is not the digest you end up running; attesting only the
 archive would leave the installed binary unverifiable. The binaries themselves
 are not published as release assets — the digest is all verification needs.
@@ -601,14 +620,13 @@ A 4-layer contextual memory system that gives the agent persistent awareness acr
 | L0 | Identity | Static identity file |
 | L1 | Essential Story | Top-15 drawers by importance, injected into system prompt |
 | L2 | On-Demand Recall | Context-filtered drawer chunks |
-| L3 | Search | Semantic (embedding) or keyword (FTS5) search |
+| L3 | Search | Keyword (FTS5/BM25) search, plus semantic search when Ollama is available |
 
 **CLI commands:**
 
 ```bash
 # Setup
-pi memory model download         # download all-MiniLM-L6-v2 embedding model
-pi memory model status           # check model path and status
+ollama pull embeddinggemma       # optional: enables semantic search
 pi memory init [dir]             # create palace.db + generate mempalace.yaml
 
 # Ingest
@@ -617,7 +635,7 @@ pi memory mine --convos <dir>    # mine conversation files (JSONL/text)
 
 # Query
 pi memory status                 # palace overview (drawers, wings, rooms, KG)
-pi memory search <query>         # semantic or keyword search
+pi memory search <query>         # keyword search, plus semantic with Ollama
 pi memory wake-up                # print L0+L1 context for system prompt
 pi memory recent [project]       # recent memory observations
 
@@ -626,6 +644,17 @@ pi memory kg query <entity>      # query triples involving an entity
 pi memory kg add <s> <p> <o>     # add a fact triple
 pi memory kg timeline <entity>   # chronological timeline of facts
 ```
+
+**Embeddings** come from a local [Ollama](https://ollama.com) daemon. Without one,
+search still works by keyword. `pi memory mine` stops if Ollama is unavailable, so
+that semantic search is not lost by accident; to index for keyword search only, set
+this in `~/.pi-go/config.json`:
+
+```json
+{ "palace": { "keyword_only": true } }
+```
+
+Turning it off again and re-running `pi memory mine` adds the missing embeddings.
 
 **Configuration** via `mempalace.yaml` in the project root:
 

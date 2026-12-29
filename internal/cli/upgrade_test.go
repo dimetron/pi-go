@@ -2,10 +2,15 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -138,5 +143,79 @@ func TestRunUpgradePowerShellCommand(t *testing.T) {
 	want := "iwr https://example.com/install.ps1 -UseBasicParsing | iex"
 	if args[3] != want {
 		t.Errorf("command = %q, want %q", args[3], want)
+	}
+}
+
+// TestRunUpgradeShellCommand runs the Unix upgrade command against stub
+// downloaders: it must work with only wget (Alpine has no curl or bash) and
+// must fail when the download does.
+// TestRunUpgradeShell checks the installer exit status reaches the caller.
+func TestRunUpgradeShell(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix upgrade path")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not found")
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(sh, filepath.Join(dir, "sh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "curl"), []byte("#!/bin/sh\necho 'exit 3'\n"), 0o755); err != nil { //nolint:gosec // test stub must be executable
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	var exit *exec.ExitError
+	if err := runUpgradeShell("https://example.com/install.sh"); !errors.As(err, &exit) || exit.ExitCode() != 3 {
+		t.Errorf("err = %v, want exit status 3", err)
+	}
+}
+
+func TestRunUpgradeShellCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix upgrade path")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not found")
+	}
+	const serveScript = "#!/bin/sh\necho 'echo installed'\n"
+	tests := []struct {
+		name    string
+		tool    string
+		stub    string
+		wantErr bool
+	}{
+		{"curl", "curl", serveScript, false},
+		{"wget only", "wget", serveScript, false},
+		{"failed download", "curl", "#!/bin/sh\nexit 22\n", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Symlink(sh, filepath.Join(dir, "sh")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, tt.tool), []byte(tt.stub), 0o755); err != nil { //nolint:gosec // test stub must be executable
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir)
+
+			out, err := runUpgradeShellCommand("https://example.com/install.sh").Output()
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("want an error, got output %q", out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(string(out)); got != "installed" {
+				t.Errorf("output = %q, want %q", got, "installed")
+			}
+		})
 	}
 }

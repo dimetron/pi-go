@@ -1284,18 +1284,19 @@ func setupPalace(cfg config.Config, memWorker *memory.Worker) ([]adktool.Tool, s
 	if !palaceIsEnabled(cfg) {
 		return nil, "", noop
 	}
-	palaceCfg := palaceConfigFromCLI(&cfg)
-	if palaceCfg.DBPath == "" {
+	dbPath := palaceDBPath(&cfg)
+	if dbPath == "" {
 		return nil, "", noop
 	}
-	if _, err := os.Stat(palaceCfg.DBPath); err != nil {
+	if _, err := os.Stat(dbPath); err != nil {
 		return nil, "", noop
 	}
 
-	p, err := palace.New(
-		palace.WithDBPath(palaceCfg.DBPath),
-		palace.WithModelPath(palaceCfg.ModelPath),
-	)
+	opts := []palace.Option{palace.WithDBPath(dbPath)}
+	if cfg.Palace.EmbeddingsDisabled() {
+		opts = append(opts, palace.WithKeywordOnly())
+	}
+	p, err := palace.New(opts...)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "pi-go: warning: palace tools disabled: %v\n", err)
 		return nil, "", noop
@@ -2046,24 +2047,15 @@ func findNearestDotEnv(start string) string {
 	}
 }
 
-// palaceConfigFromCLI derives palace.Option parameters from the application config.
-func palaceConfigFromCLI(cfg *config.Config) struct{ DBPath, ModelPath string } {
-	var dbPath, modelPath string
-	if cfg.Palace != nil {
-		dbPath = cfg.Palace.DBPath
-		modelPath = cfg.Palace.ModelPath
+// palaceDBPath returns the configured palace database path, or the default.
+func palaceDBPath(cfg *config.Config) string {
+	if cfg.Palace != nil && cfg.Palace.DBPath != "" {
+		return cfg.Palace.DBPath
 	}
-	if dbPath == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			dbPath = filepath.Join(home, ".pi-go", "palace.db")
-		}
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, ".pi-go", "palace.db")
 	}
-	if modelPath == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			modelPath = filepath.Join(home, ".pi-go", "models", "KnightsAnalytics_all-MiniLM-L6-v2")
-		}
-	}
-	return struct{ DBPath, ModelPath string }{dbPath, modelPath}
+	return ""
 }
 
 // Execute runs the root command.

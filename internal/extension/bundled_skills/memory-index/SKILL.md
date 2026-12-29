@@ -1,6 +1,6 @@
 ---
 name: memory-index
-description: Index a folder's contents into the MemPalace semantic memory for search and retrieval. Use this skill whenever the user asks to "index a folder", "index a directory", "index memory", "mine a project into memory", "make a folder searchable", "embed a folder", "ingest code into the palace", or "index this directory for semantic search". Covers the full flow: model download, mempalace.yaml room configuration, mining, and verification via search. Also trigger when the user says "memory index", "index memory of folder", or asks how to make a project's code semantically searchable with pi-go's MemPalace.
+description: Index a folder's contents into the MemPalace semantic memory for search and retrieval. Use this skill whenever the user asks to "index a folder", "index a directory", "index memory", "mine a project into memory", "make a folder searchable", "embed a folder", "ingest code into the palace", or "index this directory for semantic search". Covers the full flow: Ollama setup, mempalace.yaml room configuration, mining, and verification via search. Also trigger when the user says "memory index", "index memory of folder", or asks how to make a project's code semantically searchable with pi-go's MemPalace.
 ---
 
 # Index a Folder into MemPalace
@@ -13,34 +13,27 @@ using the `palace-search` tool or `pi memory search` CLI.
 
 ## Prerequisites
 
-The embedding model (`all-MiniLM-L6-v2`) must be downloaded. Check with:
+Semantic search needs an [Ollama](https://ollama.com) daemon with the embedding
+model:
 
 ```bash
-pi memory model status
+ollama serve                  # if it is not already running
+ollama pull embeddinggemma
 ```
 
-If not downloaded:
-
-```bash
-pi memory model download
-```
-
-This fetches ~90 MB of ONNX model files to `~/.pi-go/models/`. It auto-selects the
-optimal ONNX variant for the platform (quantized ARM64 on Apple Silicon, base on x86_64).
-
-> The model is optional. Without it, search falls back to FTS5 keyword matching.
-> Semantic search requires the model; keyword search works without it.
+> Ollama is optional. Without it, search uses FTS5 keyword matching (BM25). Mining
+> stops when Ollama is unavailable unless `palace.keyword_only` is `true` in
+> `~/.pi-go/config.json`.
 
 ## Workflow
 
-### 1. Verify the model is ready
+### 1. Verify the embedder is ready
 
 ```bash
-pi memory model status
+ollama list
 ```
 
-Output should show `Model: all-MiniLM-L6-v2` with a path and size. If it says
-`Model: not downloaded`, run `pi memory model download` first.
+The output should include `embeddinggemma`. Skip this step in keyword-only mode.
 
 ### 2. Configure rooms (optional but recommended)
 
@@ -94,7 +87,7 @@ This command:
 - Walks the directory recursively
 - Respects `.gitignore` and skips `node_modules/`, `vendor/`, `.git/`, `dist/`, `build/`, etc.
 - Chunks each supported file into semantic units
-- Embeds each chunk with `all-MiniLM-L6-v2` (384-dim vectors)
+- Embeds each chunk through Ollama with `embeddinggemma` (768-dim vectors), unless `keyword_only` is set
 - Stores drawers in `.pi-go/palace.db` (SQLite + FTS5 + embedding BLOBs)
 - Detects and skips near-duplicate content (cosine similarity > threshold)
 
@@ -150,7 +143,7 @@ when a palace database exists at `.pi-go/palace.db`.
 pi memory status
 ```
 
-Shows drawer counts per wing/room, database size, and model status.
+Shows drawer counts per wing/room, database size, and whether semantic search is available.
 
 ## Re-indexing
 
@@ -177,5 +170,5 @@ pi memory mine .
 - **Index conversations separately** with `--convos` to search past agent sessions.
 - **Search with filters** — `--wing` and `--room` dramatically improve recall by
   narrowing the search space before similarity ranking.
-- **No model? Still works.** If the embedding model isn't loaded, search falls back to
+- **No Ollama? Still works.** If the embedder isn't available, search falls back to
   FTS5 keyword matching automatically. Semantic search is better, keyword is the floor.

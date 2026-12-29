@@ -293,24 +293,23 @@ func runMemoryMine(dir, wing string, convos bool) error {
 	ctx := context.Background()
 
 	dbPath := filepath.Join(absDir, ".pi-go", "palace.db")
-	modelPath := defaultPalaceModelPath()
 
-	palaceCfg := minePalaceConfig(dbPath, modelPath)
+	palaceCfg := minePalaceConfig(dbPath)
 
-	// Mining without an embedder produces drawers with no vectors, which look
-	// fine until every semantic search silently returns nothing. Refuse up front
-	// rather than spend minutes indexing into a broken state.
+	// Mining without an embedder produces drawers that only keyword search can
+	// find. That is fine when the user asked for it (keyword_only), and a silent
+	// loss of semantic search when they did not, so refuse in that case.
 	if err := palace.EmbedderAvailability(palaceCfg); err != nil {
 		return ollamaSetupError(palaceCfg, err)
 	}
 
-	printMineBanner(palaceCfg, dbPath, modelPath, wing)
+	printMineBanner(palaceCfg, dbPath, wing)
 
-	if err := ensureMineModel(dbPath, modelPath); err != nil {
-		return err
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		return fmt.Errorf("creating palace directory: %w", err)
 	}
 
-	palaceOpts := minePalaceOptions(palaceCfg, dbPath, modelPath)
+	palaceOpts := minePalaceOptions(palaceCfg, dbPath)
 	// Opening the palace loads the embedding model and runs any schema
 	// migrations, which on a cold start is seconds of silence right after the
 	// banner — the exact point the run looked wedged.
@@ -374,10 +373,9 @@ func printMineFileList(files []string) {
 // minePalaceConfig builds the palace config for a mining run, letting the user
 // config override the embedder defaults. A broken config is not fatal here: the
 // defaults are the same ones mining used before the config existed.
-func minePalaceConfig(dbPath, modelPath string) palace.PalaceConfig {
+func minePalaceConfig(dbPath string) palace.PalaceConfig {
 	palaceCfg := palace.DefaultConfig()
 	palaceCfg.DBPath = dbPath
-	palaceCfg.ModelPath = modelPath
 	userCfg, err := config.Load()
 	if err != nil || userCfg.Palace == nil {
 		return palaceCfg
@@ -388,7 +386,7 @@ func minePalaceConfig(dbPath, modelPath string) palace.PalaceConfig {
 	if userCfg.Palace.OllamaModel != "" {
 		palaceCfg.OllamaModel = userCfg.Palace.OllamaModel
 	}
-	if userCfg.Palace.LocalEmbedder {
+	if userCfg.Palace.EmbeddingsDisabled() {
 		palaceCfg.UseOllama = false
 	}
 	return palaceCfg
@@ -398,62 +396,35 @@ func minePalaceConfig(dbPath, modelPath string) palace.PalaceConfig {
 // per-project DB and loads a model from a shared cache, and neither location is
 // obvious from the command line — so a run that appeared to do nothing (or that
 // re-embedded everything) gave no clue which store it had actually touched.
-func printMineBanner(palaceCfg palace.PalaceConfig, dbPath, modelPath, wing string) {
+func printMineBanner(palaceCfg palace.PalaceConfig, dbPath, wing string) {
 	fmt.Printf("Palace DB: %s\n", dbPath)
 	if palaceCfg.UseOllama {
 		fmt.Printf("Embedder:  ollama %s (%s)\n", palaceCfg.OllamaModel, palaceCfg.OllamaURL)
 	} else {
-		fmt.Printf("Embedder:  in-process %s\n", modelPath)
+		fmt.Println("Embedder:  none (keyword search only)")
 	}
 	fmt.Printf("Wing:      %s\n\n", wing)
 }
 
-// ensureMineModel auto-inits: it creates the palace directory and fetches the
-// model if needed, so `pi memory mine` works on a fresh checkout without a
-// separate `memory init` / `memory model download` step.
-//
-// ModelReady checks for the fp32 weights specifically, not just for the
-// directory. That matters for repair as much as for first use: installs made
-// before the fp32 switch hold only model_qint8_arm64.onnx, which loads fine
-// but runs ~3x slower on the pure-Go backend, so a directory-exists check
-// would leave them on the slow model indefinitely.
-func ensureMineModel(dbPath, modelPath string) error {
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
-		return fmt.Errorf("creating palace directory: %w", err)
-	}
-	if palace.ModelReady(modelPath) {
-		return nil
-	}
-	fmt.Printf("Embedding model not found (or is the older quantized build) — downloading %s ...\n",
-		palace.DetectPlatformOnnxFile())
-	dest := filepath.Dir(modelPath)
-	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return fmt.Errorf("creating model directory: %w", err)
-	}
-	if _, err := palace.DownloadModel(dest, palace.DetectPlatformOnnxFile()); err != nil {
-		return fmt.Errorf("downloading embedding model: %w", err)
-	}
-	fmt.Printf("Model ready: %s\n\n", modelPath)
-	return nil
+// palaceOptions returns the options for opening the palace at dbPath with the
+// user's embedder settings.
+func palaceOptions(dbPath string) []palace.Option {
+	return minePalaceOptions(minePalaceConfig(dbPath), dbPath)
 }
 
 // minePalaceOptions turns the resolved config into the options palace.New takes.
-func minePalaceOptions(palaceCfg palace.PalaceConfig, dbPath, modelPath string) []palace.Option {
-	palaceOpts := []palace.Option{
-		palace.WithDBPath(dbPath),
-		palace.WithModelPath(modelPath),
-	}
+func minePalaceOptions(palaceCfg palace.PalaceConfig, dbPath string) []palace.Option {
+	palaceOpts := []palace.Option{palace.WithDBPath(dbPath)}
 	if palaceCfg.UseOllama {
 		return append(palaceOpts, palace.WithOllamaEmbedder(palaceCfg.OllamaURL, palaceCfg.OllamaModel))
 	}
-	return append(palaceOpts, palace.WithLocalEmbedder())
+	return append(palaceOpts, palace.WithKeywordOnly())
 }
 
 // ollamaSetupError turns an embedder-availability failure into instructions.
 //
-// Mining is the one command that cannot degrade: an unembedded drawer is
-// invisible to semantic search forever after, and the failure is silent at
-// query time. The two ways this goes wrong — daemon down, model not pulled —
+// Mining does not degrade on its own: the user would lose semantic search with
+// nothing at query time to say so. The two ways this goes wrong — daemon down, model not pulled —
 // have different fixes, so the message names both rather than dumping the
 // underlying error and leaving the user to guess.
 func ollamaSetupError(cfg palace.PalaceConfig, cause error) error {
@@ -462,14 +433,15 @@ func ollamaSetupError(cfg palace.PalaceConfig, cause error) error {
 	}
 
 	fmt.Fprintf(os.Stderr, `
-ollama is required for "pi memory mine" but is not available.
+"pi memory mine" embeds through ollama, which is not available.
 
   cause: %v
 
-  Fix one of the following, then re-run:
+  Do one of the following, then re-run:
 
     1. Start the daemon:   ollama serve
     2. Pull the model:     ollama pull %s
+    3. Index for keyword search only: set palace.keyword_only to true in config
 
   The daemon is expected at %s; set palace.ollama_url to change it.
 
