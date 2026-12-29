@@ -333,11 +333,11 @@ func TestConfigOptions(t *testing.T) {
 
 	cfg := DefaultConfig()
 
-	// WithModelPath
-	opt := WithModelPath("/models/embedder")
+	// WithKeywordOnly
+	opt := WithKeywordOnly()
 	opt(&cfg)
-	if cfg.ModelPath != "/models/embedder" {
-		t.Errorf("ModelPath = %q, want /models/embedder", cfg.ModelPath)
+	if cfg.UseOllama {
+		t.Error("WithKeywordOnly left UseOllama on")
 	}
 
 	// WithDeduplicationThreshold
@@ -426,13 +426,13 @@ func TestPalace_Close_NilEmbedder(t *testing.T) {
 	}
 }
 
-func TestPalace_New_NonExistentModelPath(t *testing.T) {
+func TestPalace_New_OllamaUnavailable(t *testing.T) {
 	t.Parallel()
 
-	// Model path that doesn't exist - should create palace without embedder
-	p, err := New(WithDBPath(":memory:"), WithModelPath("/nonexistent/model"))
+	// An unreachable daemon leaves a working palace without an embedder.
+	p, err := New(WithDBPath(":memory:"), WithOllamaEmbedder("http://127.0.0.1:1", ""))
 	if err != nil {
-		t.Fatalf("New with non-existent model: %v", err)
+		t.Fatalf("New with ollama unavailable: %v", err)
 	}
 	defer p.Close()
 

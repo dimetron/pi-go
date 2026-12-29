@@ -8,7 +8,6 @@ const (
 // PalaceConfig holds configuration for the Palace system.
 type PalaceConfig struct {
 	DBPath                 string
-	ModelPath              string
 	IdentityFile           string
 	DeduplicationThreshold float32
 	L1TopK                 int
@@ -16,9 +15,8 @@ type PalaceConfig struct {
 	L2MaxDrawers           int
 	L2MaxCharsPerDrawer    int
 
-	// UseOllama selects the Ollama daemon for embedding instead of the
-	// in-process model. Default on: it is an order of magnitude faster and
-	// retrieves better. See DefaultOllamaEmbedModel for the measurements.
+	// UseOllama embeds through the Ollama daemon, which adds semantic search.
+	// When off, or when the daemon is unavailable, search is keyword only.
 	UseOllama bool
 	// OllamaURL is the daemon address; empty means DefaultOllamaURL.
 	OllamaURL string
@@ -49,11 +47,6 @@ func WithDBPath(path string) Option {
 	return func(c *PalaceConfig) { c.DBPath = path }
 }
 
-// WithModelPath sets the path to the embedding model directory.
-func WithModelPath(path string) Option {
-	return func(c *PalaceConfig) { c.ModelPath = path }
-}
-
 // WithIdentityFile sets the path to the L0 identity file.
 func WithIdentityFile(path string) Option {
 	return func(c *PalaceConfig) { c.IdentityFile = path }
@@ -78,8 +71,8 @@ func WithOllamaEmbedder(baseURL, model string) Option {
 	}
 }
 
-// WithLocalEmbedder forces the in-process model, bypassing Ollama. Used when no
-// daemon is available and the caller would rather be slow than fail.
-func WithLocalEmbedder() Option {
+// WithKeywordOnly turns embeddings off: nothing contacts Ollama and search uses
+// FTS5 keyword matching (BM25) alone.
+func WithKeywordOnly() Option {
 	return func(c *PalaceConfig) { c.UseOllama = false }
 }

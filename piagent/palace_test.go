@@ -18,7 +18,7 @@ import (
 // daemon.
 func newPalaceAt(t *testing.T, dbPath string) {
 	t.Helper()
-	p, err := palace.New(palace.WithDBPath(dbPath), palace.WithLocalEmbedder())
+	p, err := palace.New(palace.WithDBPath(dbPath), palace.WithKeywordOnly())
 	if err != nil {
 		t.Fatalf("palace.New: %v", err)
 	}
@@ -40,7 +40,7 @@ func palaceCfg(dbPath string) config.Config {
 
 func TestSetupPalaceEmptyPalaceRegistersNoTools(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "empty.db")
-	p, err := palace.New(palace.WithDBPath(dbPath), palace.WithLocalEmbedder())
+	p, err := palace.New(palace.WithDBPath(dbPath), palace.WithKeywordOnly())
 	if err != nil {
 		t.Fatalf("palace.New: %v", err)
 	}
@@ -73,5 +73,18 @@ func TestSetupPalaceWithContentRegistersTools(t *testing.T) {
 	}
 	if closeFn == nil {
 		t.Fatal("closer is nil; the caller defers it unconditionally")
+	}
+}
+
+func TestSetupPalaceKeywordOnlyRegistersTools(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "palace.db")
+	newPalaceAt(t, dbPath)
+	cfg := palaceCfg(dbPath)
+	cfg.Palace.KeywordOnly = true
+
+	tools, _, closeFn := setupPalace(options{palaceEnabled: true}, cfg, nil)
+	t.Cleanup(closeFn)
+	if len(tools) == 0 {
+		t.Fatal("a keyword-only palace with drawers registered no tools")
 	}
 }

@@ -1,8 +1,12 @@
 package palace
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -118,13 +122,9 @@ func TestEmbedChunksReportsProgress(t *testing.T) {
 // every chunk after the failure reads its neighbour's vector; an indexed one
 // returns the full length with nils in the failed range.
 //
-// The default backend batches at embedBatchSize (8) with one worker when no
-// model path is set, so 10 chunks is exactly two batches.
+// Two chunks over the batch size makes exactly two batches.
 func TestEmbedChunksPartialFailureDoesNotShiftLaterChunks(t *testing.T) {
-	if embedBatchSize >= 10 {
-		t.Skipf("embedBatchSize=%d would make this a single batch", embedBatchSize)
-	}
-	chunks := make([]chunkJob, 10)
+	chunks := make([]chunkJob, ollamaEmbedBatchSize+2)
 	for i := range chunks {
 		chunks[i] = chunkJob{relPath: fmt.Sprintf("f%d.md", i), content: fmt.Sprintf("chunk %d", i)}
 	}
@@ -140,7 +140,7 @@ func TestEmbedChunksPartialFailureDoesNotShiftLaterChunks(t *testing.T) {
 			len(got), len(chunks))
 	}
 	for i, v := range got {
-		if i < embedBatchSize {
+		if i < ollamaEmbedBatchSize {
 			if v == nil {
 				t.Errorf("embeddings[%d] is nil, but its batch succeeded", i)
 			}
@@ -175,3 +175,46 @@ func (f *failAfterEmbedder) Embed(texts []string) ([][]float32, error) {
 }
 
 func (f *failAfterEmbedder) Close() {}
+
+// Chunks mined without an embedder must be embedded by the first run that has
+// one, rather than skipped forever as unchanged.
+func TestMineProjectEmbedsChunksMinedKeywordOnly(t *testing.T) {
+	dir := t.TempDir()
+	content := strings.Repeat("the zanzibar module authorizes every request. ", 4)
+	if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := newTestStore(t)
+	ctx := context.Background()
+	mine := func(e Embedder) *MineResult {
+		t.Helper()
+		result, err := MineProject(ctx, NewWithStore(store, e), dir, &MineConfig{Wing: "w"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+
+	first := mine(nil)
+	if first.Added == 0 {
+		t.Fatal("keyword-only mining added nothing")
+	}
+	hits, err := NewWithStore(store, nil).Search(ctx, SearchQuery{Query: "zanzibar"})
+	if err != nil || len(hits) == 0 {
+		t.Fatalf("keyword search found %d hits, err = %v", len(hits), err)
+	}
+
+	if got := mine(nil); got.Added != 0 {
+		t.Errorf("second keyword-only run re-added %d unchanged chunks", got.Added)
+	}
+	if got := mine(&stubEmbedder{}); got.Added != first.Added {
+		t.Errorf("first run with an embedder processed %d chunks, want %d", got.Added, first.Added)
+	}
+	if got := mine(&stubEmbedder{}); got.Added != 0 {
+		t.Errorf("run after embedding re-added %d unchanged chunks", got.Added)
+	}
+	// Vectors survive a later run without an embedder.
+	if got := mine(nil); got.Added != 0 {
+		t.Errorf("keyword-only run overwrote %d embedded chunks", got.Added)
+	}
+}
