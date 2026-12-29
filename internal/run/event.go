@@ -39,6 +39,8 @@ const (
 	// KindBoundary marks the end of one ADK run that is not the end of the
 	// input: a recovery, continue or resume run follows. Text says why.
 	KindBoundary
+	// KindChecked reports what an end check found (Text).
+	KindChecked
 	// KindTurnEnd ends one user input. Outcome, Err, Usage and Elapsed are set.
 	KindTurnEnd
 )

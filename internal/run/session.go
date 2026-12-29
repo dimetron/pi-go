@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -65,7 +66,23 @@ type Config struct {
 	// Compact enables compact-and-resume after a context overflow; nil
 	// disables it and the overflow ends the input as an error.
 	Compact CompactFunc
+	// NewEndCheck, when set, is called once per input and returns the check
+	// that decides whether a finished answer may end it.
+	NewEndCheck func() EndCheck
 }
+
+// Answer describes an input whose model has given a final answer.
+type Answer struct {
+	// Results holds the last result of each tool called during the input, by
+	// tool name.
+	Results map[string]map[string]any
+}
+
+// EndCheck is asked before an input ends as OutcomeDone. A non-empty prompt
+// sends the model back to work with that text, within the step budget; it is
+// then asked again after the next answer, so it must bound itself. notice, if
+// any, is shown to the user.
+type EndCheck func(ctx context.Context, a Answer) (prompt, notice string)
 
 // Session runs user inputs against one agent session, one at a time, on its own
 // goroutine. It owns the queues, the step budget and the recoveries between ADK
@@ -355,6 +372,9 @@ type inputState struct {
 	compacted  bool
 	continued  bool
 	nudged     bool
+	checked    bool // an end check sent the model back
+	check      EndCheck
+	results    map[string]map[string]any // last result per tool
 }
 
 func (st *inputState) remaining(max int) int {
@@ -369,10 +389,13 @@ func (s *Session) runInput(ctx context.Context, in Input) {
 	s.emit(Event{Kind: KindInput, Text: in.Text, Synthetic: in.Synthetic})
 
 	var (
-		st    inputState
+		st    = inputState{results: map[string]map[string]any{}}
 		usage *genai.GenerateContentResponseUsageMetadata
 		text  = in.Text
 	)
+	if s.cfg.NewEndCheck != nil {
+		st.check = s.cfg.NewEndCheck()
+	}
 	end := func(o Outcome, err error) {
 		s.emit(Event{Kind: KindTurnEnd, Outcome: o, Err: err, Usage: usage, Elapsed: time.Since(start)})
 	}
@@ -386,6 +409,7 @@ func (s *Session) runInput(ctx context.Context, in Input) {
 		res := s.pass(ctx, text, rem)
 		st.used += res.calls
 		usage = addUsage(usage, res.usage)
+		maps.Copy(st.results, res.results)
 
 		d := s.decide(ctx, &st, res)
 		if !d.again {
@@ -457,7 +481,7 @@ func (s *Session) decide(ctx context.Context, st *inputState, res passResult) de
 		s.emit(Event{Kind: KindRefused, Text: string(res.finish)})
 		return stop(OutcomeRefused, nil)
 
-	case !res.answered && !st.nudged:
+	case !res.answered && !st.nudged && !st.checked:
 		// One retry per input, here and nowhere else: the run session drives
 		// Agent.RunWith, which does not retry an empty turn itself. The nudge
 		// is a further pass, so it draws from the same step budget.
@@ -465,11 +489,31 @@ func (s *Session) decide(ctx context.Context, st *inputState, res passResult) de
 		s.emit(Event{Kind: KindRetrying, Text: "The model ended the turn without a reply; asking it once more."})
 		return decision{again: true, prompt: emptyPrompt, reason: "empty"}
 
-	case !res.answered:
+	case !res.answered && !st.checked:
 		s.emit(Event{Kind: KindEmpty, Text: "The model ended the turn without a reply."})
 		return stop(OutcomeEmpty, nil)
 	}
-	return stop(OutcomeDone, nil)
+	return s.endCheck(ctx, st)
+}
+
+// endCheck runs the input's end check on a finished answer. After a check sent
+// the model back, a reply without text is fine: the answer was already given.
+func (s *Session) endCheck(ctx context.Context, st *inputState) decision {
+	if st.check == nil || st.remaining(s.cfg.MaxSteps) == 0 {
+		return stop(OutcomeDone, nil)
+	}
+	prompt, notice := st.check(ctx, Answer{Results: st.results})
+	if ctx.Err() != nil {
+		return stop(OutcomeStopped, nil)
+	}
+	if notice != "" {
+		s.emit(Event{Kind: KindChecked, Text: notice})
+	}
+	if prompt == "" {
+		return stop(OutcomeDone, nil)
+	}
+	st.checked = true
+	return decision{again: true, prompt: prompt, reason: "check"}
 }
 
 func (s *Session) budgetText() string {
@@ -485,6 +529,7 @@ type passResult struct {
 	finish   genai.FinishReason // of the last model reply
 	answered bool               // the last model reply held text or a call
 	lastStep bool               // the step budget's last step ran
+	results  map[string]map[string]any
 }
 
 // pass runs one ADK run and forwards its events.
@@ -531,7 +576,7 @@ func (s *Session) pass(ctx context.Context, text string, remaining int) passResu
 	})
 
 	var (
-		res   passResult
+		res   = passResult{results: map[string]map[string]any{}}
 		dedup agent.StreamDedup
 		det   Detector
 	)
@@ -552,6 +597,11 @@ func (s *Session) pass(ctx context.Context, text string, remaining int) passResu
 		s.emit(Event{Kind: KindEvent, Session: withoutNote(ev)})
 		if ev.Content == nil {
 			continue
+		}
+		for _, p := range ev.Content.Parts {
+			if fr := p.FunctionResponse; fr != nil && !ev.Partial {
+				res.results[fr.Name] = fr.Response
+			}
 		}
 		if !ev.Partial && ev.Content.Role == genai.RoleModel {
 			res.finish = ev.FinishReason

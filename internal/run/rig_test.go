@@ -25,6 +25,7 @@ type rigOpts struct {
 	compact  run.CompactFunc
 	noHub    bool
 	hub      *run.Hub
+	endCheck func() run.EndCheck
 }
 
 // rig is a Session over a scripted model, with its events collected.
@@ -56,7 +57,7 @@ func newRig(t *testing.T, o rigOpts) *rig {
 	ag := runtest.NewAgent(t, runtest.Options{Steps: o.steps, Tools: o.tools, Wire: wire})
 	sess, err := run.New(run.Config{
 		Agent: ag, SessionID: ag.SessionID, Hub: hub, MaxSteps: o.maxSteps,
-		Retry: fastRetry, Compact: o.compact,
+		Retry: fastRetry, Compact: o.compact, NewEndCheck: o.endCheck,
 	})
 	if err != nil {
 		t.Fatal(err)

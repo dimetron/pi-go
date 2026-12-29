@@ -87,8 +87,9 @@ type Config struct {
 	// and never put it back. Empty falls back to the default.
 	BaseInstruction string
 	// LifecycleHooks are shell-command hooks fired on agent lifecycle events
-	// (turn_complete, user_input_required). Each carries the event name and a
-	// small data payload as JSON on stdin. Nil disables lifecycle hooks.
+	// (turn_end, turn_complete, user_input_required). Each carries the event name
+	// and a small data payload as JSON on stdin. A turn_end hook can send the
+	// model back to work (see newTurnCheck); the others only notify. Nil disables lifecycle hooks.
 	LifecycleHooks []extension.HookConfig
 
 	// DeferredInit, if non-nil, is a channel of InitEvent messages.

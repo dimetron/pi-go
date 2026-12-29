@@ -71,7 +71,12 @@ func ResolveMaxSteps(cfg config.Config, flag int) int {
 // NewSession starts a run session for sessionID on ag. Stop it with
 // Stop(run.StopShutdown) when the front end ends.
 func (d *RunDeps) NewSession(ag run.Agent, sessionID string) (*run.Session, error) {
-	cfg := run.Config{Agent: ag, SessionID: sessionID}
+	return d.NewCheckedSession(ag, sessionID, nil)
+}
+
+// NewCheckedSession is NewSession with an end check (see run.EndCheck).
+func (d *RunDeps) NewCheckedSession(ag run.Agent, sessionID string, newCheck func() run.EndCheck) (*run.Session, error) {
+	cfg := run.Config{Agent: ag, SessionID: sessionID, NewEndCheck: newCheck}
 	if d != nil {
 		cfg.Hub, cfg.MaxSteps, cfg.Compact, cfg.Retry = d.Hub, d.MaxSteps, d.Compact, d.Retry
 	}

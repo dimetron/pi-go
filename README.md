@@ -444,6 +444,11 @@ refuses while a turn is running.
   2 MiB are left out; pi says so once. The store is off, with one notice, when
   the project is your home or root directory, is not a git repository, or is
   too large. An untracked, un-ignored secret *is* copied into the store.
+- The store reads the project's own git objects instead of copying them. If a
+  `git gc` removed one that a checkpoint needs, `/undo` says so and changes
+  nothing.
+- A first snapshot that takes over 5 seconds is skipped and tried again on the
+  next prompt; after three such failures checkpoints are off for the session.
 - Checkpoints are taken by the TUI. Print, JSON, RPC and ACP/A2A runs take none.
 
 ### Subagent results
@@ -695,7 +700,7 @@ Skills are automatically scanned on load — skills with critical findings (Unic
 Pi reads configuration from `~/.pi-go/config.json` (global) and `.pi-go/config.json` (project-local):
 
 - **Model roles** — Map role names to specific model strings
-- **Hooks** — Shell commands triggered on tool events (e.g., post-write formatting)
+- **Hooks** — Shell commands triggered on tool events (e.g., post-write formatting) or before a turn ends (e.g., run the tests)
 - **MCP servers** — External tool servers via Model Context Protocol
 - **Themes** — Terminal color schemes via `theme` config field
 - **Base URLs** — Per-provider endpoints via the `baseURLs` field

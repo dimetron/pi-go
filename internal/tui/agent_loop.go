@@ -370,10 +370,13 @@ type agentRunConfig struct {
 	// synthetic marks a turn the TUI starts for a background subagent result:
 	// it is not a user turn, so it is neither checkpointed nor shown as input.
 	synthetic bool
+	// record appends a stats record to the session's trajectory.
+	record statsFunc
 }
 
 func (m *model) agentRun() agentRunConfig {
 	return agentRunConfig{
+		record:    m.statsRecorder(),
 		agent:     m.cfg.Agent,
 		sessionID: m.cfg.SessionID,
 		logger:    m.cfg.Logger,
@@ -395,7 +398,8 @@ func (m *model) runSession() *agentrun.Session {
 		return m.runSess
 	}
 	m.stopRunSession()
-	sess, err := m.cfg.Run.NewSession(m.cfg.Agent, m.cfg.SessionID)
+	sess, err := m.cfg.Run.NewCheckedSession(m.cfg.Agent, m.cfg.SessionID,
+		newTurnCheck(m.cfg.LifecycleHooks, m.cfg.Logger, m.statsRecorder()))
 	if err != nil {
 		m.cfg.Logger.Errorf("starting run session: %v", err)
 		return nil
@@ -667,7 +671,7 @@ func (m *model) runAgentLoop(ctx context.Context, prompt string, ch chan agentMs
 	// project never blocks the UI goroutine. A background result's turn is not a
 	// user turn. Notices (large files skipped, nested repos) ride the turn.
 	if !run.synthetic {
-		for _, n := range run.cp.take(ctx, prompt) {
+		for _, n := range run.cp.takeRecorded(ctx, prompt, run.record) {
 			ch <- agentWarningMsg{text: n}
 		}
 	}
@@ -690,7 +694,7 @@ func (m *model) runAgentLoop(ctx context.Context, prompt string, ch chan agentMs
 	})()
 
 	st := &turnRender{
-		m: m, ch: ch, log: log, provider: m.cfg.ProviderName,
+		m: m, ch: ch, log: log, provider: m.cfg.ProviderName, record: run.record,
 		grounded: map[string]bool{}, started: time.Now(), first: !run.synthetic,
 	}
 	st.pump(sess, events, gone)
@@ -702,6 +706,7 @@ type turnRender struct {
 	ch       chan agentMsg
 	log      *logger.Logger
 	provider string
+	record   statsFunc
 	// grounded keys the searches already shown: GroundingMetadata repeats on
 	// every streamed chunk of the response it grounds.
 	grounded map[string]bool
@@ -796,6 +801,7 @@ func (t *turnRender) handle(ev agentrun.Event) bool {
 		t.event(ev.Session)
 	case agentrun.KindTurnEnd:
 		t.usage = addUsage(t.usage, ev.Usage)
+		t.record.add("turn_end", map[string]any{"outcome": ev.Outcome.String(), "duration_ms": ev.Elapsed.Milliseconds()})
 		switch ev.Outcome {
 		case agentrun.OutcomeError, agentrun.OutcomeLoop:
 			t.finish(ev.Err)
