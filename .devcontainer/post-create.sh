@@ -89,7 +89,5 @@ Notes
     in the container — op-ssh-sign is a macOS host binary. Commit from the
     host, or configure a plain ssh-ed25519 key here and let VS Code forward
     SSH_AUTH_SOCK.
-  * `make build-accel` (ONNX Runtime + CoreML) is macOS-only and intentionally
-    not provisioned; the default pure-Go build is what runs here.
   * Ollama runs on the host: use http://host.docker.internal:11434.
 EOF

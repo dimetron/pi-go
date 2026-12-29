@@ -53,10 +53,16 @@ func FindDuplicates(embedding []float32, candidates []EmbeddingRow, threshold fl
 	return results
 }
 
-// RankBySimilarity sorts candidates by cosine similarity to query descending and returns the top limit.
+// RankBySimilarity sorts candidates by cosine similarity to query descending and
+// returns the top limit. Vectors of another length come from another model and
+// cannot be compared, so they are left out rather than ranked at 0, where they
+// would crowd out keyword matches.
 func RankBySimilarity(query []float32, candidates []EmbeddingRow, limit int) []ScoredResult {
 	scored := make([]ScoredResult, 0, len(candidates))
 	for _, c := range candidates {
+		if len(c.Embedding) != len(query) {
+			continue
+		}
 		scored = append(scored, ScoredResult{
 			DrawerID:   c.DrawerID,
 			Similarity: CosineSimilarity(query, c.Embedding),

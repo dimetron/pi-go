@@ -1450,6 +1450,8 @@ func setupPalace(cfg config.Config, memWorker *memory.Worker) ([]adktool.Tool, s
 	opts := []palace.Option{palace.WithDBPath(dbPath)}
 	if cfg.Palace.EmbeddingsDisabled() {
 		opts = append(opts, palace.WithKeywordOnly())
+	} else if cfg.Palace != nil {
+		opts = append(opts, palace.WithOllamaEmbedder(cfg.Palace.OllamaURL, cfg.Palace.OllamaModel))
 	}
 	p, err := palace.New(opts...)
 	if err != nil {

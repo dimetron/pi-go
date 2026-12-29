@@ -204,29 +204,6 @@ test_mine_files() {
 }
 
 # ============================================
-# Test 8: Memory Model
-# ============================================
-test_model_status() {
-    log_info "Test: memory model status"
-    
-    if pi memory model status &>/dev/null; then
-        log_pass "memory model status works"
-    else
-        log_fail "memory model status failed"
-    fi
-}
-
-test_model_download_help() {
-    log_info "Test: memory model download command"
-    
-    if pi memory model download --help &>/dev/null; then
-        log_pass "memory model download command available"
-    else
-        log_fail "memory model download command not available"
-    fi
-}
-
-# ============================================
 # Test 9: Empty Palace Scenarios
 # ============================================
 test_empty_palace_status() {
@@ -302,8 +279,6 @@ main() {
     
     echo "--- Palace Status & Model ---"
     test_status
-    test_model_status
-    test_model_download_help
     test_empty_palace_status
     
     echo ""
