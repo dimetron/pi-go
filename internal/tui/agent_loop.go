@@ -513,7 +513,7 @@ func (m *model) enqueuePrompt(text string, mentions []string) (tea.Model, tea.Cm
 // flag is cleared here rather than in submitPrompt so a queued turn always
 // starts unsteered, however it was reached.
 func (m *model) startNextPrompt() (tea.Model, tea.Cmd) {
-	if m.running || len(m.pendingPrompts) == 0 {
+	if m.running || m.undo != nil || len(m.pendingPrompts) == 0 {
 		return m, nil
 	}
 	next := m.pendingPrompts[0]

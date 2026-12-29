@@ -100,6 +100,7 @@ type Session struct {
 	working bool // running, or inputs are queued
 	idleCh  chan struct{}
 	closed  bool
+	begun   int                // inputs taken off the queue so far
 	cancel  context.CancelFunc // cancels the running input
 
 	done chan struct{} // closed when the goroutine has exited
@@ -240,6 +241,26 @@ func (s *Session) Idle() <-chan struct{} {
 	return s.idleCh
 }
 
+// Begun returns how many inputs the session has started. Each one ends with
+// exactly one KindTurnEnd, so a subscriber that has been attached from the
+// start and has seen as many has caught up with everything that ran.
+func (s *Session) Begun() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.begun
+}
+
+// MoreAfter reports whether another KindTurnEnd follows for a subscriber that
+// has seen seen of them: an input it has not seen the end of, or a queued one.
+// Idle cannot answer that, because the event stream and the session's state
+// move independently: a turn's end is emitted before the session goes idle, and
+// a whole turn may be over before its events are read.
+func (s *Session) MoreAfter(seen int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.begun > seen || len(s.follow)+len(s.steers) > 0
+}
+
 // settleLocked marks the session idle when nothing is running or queued.
 func (s *Session) settleLocked() {
 	if s.working && !s.running && len(s.follow) == 0 {
@@ -318,6 +339,7 @@ func (s *Session) next() (Input, context.Context, bool) {
 	in := s.follow[0]
 	s.follow = s.follow[1:]
 	s.running = true
+	s.begun++
 	ctx, cancel := context.WithCancel(s.base)
 	s.cancel = cancel
 	return in, ctx, true

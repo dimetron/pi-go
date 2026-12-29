@@ -1174,23 +1174,26 @@ func dispatchMode(ctx context.Context, mode, prompt string, ag *agent.Agent, ses
 		mode = "socket"
 	}
 	if mode == "socket" {
+		if rd != nil && rd.Background != nil {
+			rd.Background.IsolateSessions()
+		}
 		return jsonrpc.NewServer(jsonrpc.Config{
 			Agent:      ag,
 			SocketPath: flagSocket,
-			PromptPrefix: func() string {
+			PromptPrefix: func(id string) string {
 				if rd == nil || rd.Background == nil {
 					return ""
 				}
-				return run.FormatHeldBackground(rd.Background.DrainHeld())
+				return run.FormatHeldBackground(rd.Background.DrainHeldFor(id))
 			},
 			NewSession: func(id string) (*run.Session, error) {
 				sess, err := rd.NewSession(ag, id)
 				if err == nil && rd != nil && rd.Background != nil {
-					// One registry serves the process, so results go to the
-					// most recently opened session. A session ends with its
-					// prompt: a result that finishes later is refused by the
-					// sink, held, and prefixed to the next prompt.
-					rd.Background.SetSink(run.BackgroundSink(sess))
+					// One registry serves the process and prompts run one at a
+					// time. A result goes to the open prompt only if the same
+					// session started the run. Any other is refused, held, and
+					// prefixed to that session's next prompt.
+					rd.Background.SetSink(socketSink(id, run.BackgroundSink(sess)))
 				}
 				return sess, err
 			},
@@ -1229,6 +1232,16 @@ func dispatchMode(ctx context.Context, mode, prompt string, ag *agent.Agent, ses
 		return runJSON(ctx, ag, sessionID, prompt, sessionLog, modelName, providerName, rd)
 	}
 	return runPrint(ctx, ag, sessionID, prompt, sessionLog, providerName, rd)
+}
+
+// socketSink passes on only the results of runs that session id started.
+func socketSink(id string, to tools.BackgroundSink) tools.BackgroundSink {
+	return tools.BackgroundSinkFunc(func(r tools.BackgroundResult) error {
+		if r.SessionID != id {
+			return fmt.Errorf("background run %s belongs to another session", r.Handle)
+		}
+		return to.DeliverBackground(r)
+	})
 }
 
 // memoryEnabled reports whether the observation memory subsystem is on.

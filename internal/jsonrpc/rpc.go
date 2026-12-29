@@ -76,7 +76,7 @@ type Config struct {
 	// PromptPrefix, when set, is called once per prompt and its text goes in
 	// front of the prompt: background subagent results that finished while no
 	// prompt was open (each prompt's session ends with it).
-	PromptPrefix func() string
+	PromptPrefix func(sessionID string) string
 }
 
 // Server is a Unix socket JSON-RPC server.
@@ -84,7 +84,7 @@ type Server struct {
 	agent      *agent.Agent
 	socketPath string
 	newSession func(sessionID string) (*run.Session, error)
-	prefix     func() string
+	prefix     func(sessionID string) string
 	listener   net.Listener
 	wg         sync.WaitGroup
 	// runMu serializes prompts. The ADK Runner mutates shared LlmAgent state
@@ -248,7 +248,7 @@ func (s *Server) streamRun(ctx context.Context, enc *json.Encoder, sessionID, te
 	}
 	defer sess.Shutdown(run.ShutdownWait)
 	if s.prefix != nil {
-		text = s.prefix() + text
+		text = s.prefix(sessionID) + text
 	}
 	events, detach := sess.Subscribe()
 	defer detach()

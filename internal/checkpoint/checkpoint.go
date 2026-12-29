@@ -345,10 +345,11 @@ type scan struct {
 	skipped    []string
 	notCovered []NotCovered
 	exclude    []string // generated patterns
+	covered    map[string]bool
 }
 
 func (s *Store) enumerate(ctx context.Context) (*scan, error) {
-	sc := &scan{}
+	sc := &scan{covered: map[string]bool{}}
 	cached, err := s.run(ctx, s.project, nil, "ls-files", "-z", "-s")
 	if err != nil {
 		return nil, err
@@ -364,6 +365,7 @@ func (s *Store) enumerate(ctx context.Context) (*scan, error) {
 			continue
 		}
 		sc.files++
+		sc.covered[path] = true
 		if fi, err := os.Lstat(filepath.Join(s.project, filepath.FromSlash(path))); err == nil {
 			sc.total += fi.Size()
 		}
@@ -396,6 +398,7 @@ func (s *Store) enumerate(ctx context.Context) (*scan, error) {
 			continue
 		}
 		sc.files++
+		sc.covered[path] = true
 		sc.total += fi.Size()
 	}
 	sort.Strings(sc.skipped)
@@ -532,6 +535,9 @@ func (s *Store) snapshotOnce(ctx context.Context) (Snapshot, error) {
 	if err := s.writeExclude(ctx, sc); err != nil {
 		return Snapshot{}, err
 	}
+	if err := s.dropUncovered(ctx, sc); err != nil {
+		return Snapshot{}, err
+	}
 	if _, err := s.store(ctx, nil, "add", "-A", "--ignore-errors"); err != nil {
 		return Snapshot{}, err
 	}
@@ -547,6 +553,28 @@ func (s *Store) snapshotOnce(ctx context.Context) (Snapshot, error) {
 		s.saveSkipped(tree, sc.skipped)
 	}
 	return Snapshot{Tree: tree, At: time.Now(), Files: sc.files, SkippedLarge: sc.skipped, NotCovered: sc.notCovered}, nil
+}
+
+// dropUncovered takes files out of the store's index that an earlier snapshot
+// held and this one must leave out: an untracked file that has grown past
+// MaxFileSize or is ignored by now. Exclude patterns do not apply to a path
+// already in the index, so `git add` would go on storing it.
+func (s *Store) dropUncovered(ctx context.Context, sc *scan) error {
+	out, err := s.store(ctx, nil, "ls-files", "-z")
+	if err != nil {
+		return err
+	}
+	var gone bytes.Buffer
+	for _, path := range strings.Split(string(out), "\x00") {
+		if path != "" && !sc.covered[path] {
+			gone.WriteString(path + "\x00")
+		}
+	}
+	if gone.Len() == 0 {
+		return nil
+	}
+	_, err = s.store(ctx, gone.Bytes(), "update-index", "--force-remove", "-z", "--stdin")
+	return err
 }
 
 // The skipped list of a tree is kept so a restore does not delete a file that
@@ -657,24 +685,49 @@ func (s *Store) Preview(ctx context.Context, tree string) (Preview, error) {
 	return Preview{Target: tree, Current: cur, Changes: s.filterChanges(tree, changes)}, nil
 }
 
+// filterChanges drops the changes a restore must not make: deleting a file that
+// was too large to store in the target, and bringing back a file that is there
+// but not in the current snapshot (too large or ignored by now), which would
+// overwrite content nothing has saved.
 func (s *Store) filterChanges(target string, changes []Change) []Change {
 	skipped := s.loadSkipped(target)
-	if len(skipped) == 0 {
-		return changes
+	deleted := map[string]bool{}
+	for _, c := range changes {
+		if c.Kind == KindDelete {
+			deleted[strings.ToLower(c.Path)] = true
+		}
 	}
 	out := changes[:0:0]
 	for _, c := range changes {
 		if c.Kind == KindDelete && skipped[c.Path] {
 			continue
 		}
+		// A path deleted under another case is the same file being renamed.
+		if c.Kind == KindRecreat && !deleted[strings.ToLower(c.Path)] {
+			fi, err := os.Lstat(filepath.Join(s.project, filepath.FromSlash(c.Path)))
+			if err == nil && !fi.IsDir() {
+				continue
+			}
+		}
 		out = append(out, c)
 	}
 	return out
 }
 
+// ErrChanged is returned by RestoreFrom when the project no longer matches the
+// state the caller previewed. Nothing was restored.
+var ErrChanged = errors.New("checkpoint: the files changed since the preview")
+
 // Restore makes the project match the checkpoint tree. It snapshots the
 // current state first (Result.Undo) and deletes files created since.
 func (s *Store) Restore(ctx context.Context, tree string) (Result, error) {
+	return s.RestoreFrom(ctx, tree, "")
+}
+
+// RestoreFrom is Restore for a caller that showed a Preview first: previewed is
+// the Preview's Current.Tree. If the project has changed since, it returns
+// ErrChanged and touches nothing, so no file is deleted that was not listed.
+func (s *Store) RestoreFrom(ctx context.Context, tree, previewed string) (Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.checkTree(ctx, tree); err != nil {
@@ -683,6 +736,9 @@ func (s *Store) Restore(ctx context.Context, tree string) (Result, error) {
 	cur, err := s.snapshotLocked(ctx)
 	if err != nil {
 		return Result{}, err
+	}
+	if previewed != "" && cur.Tree != previewed {
+		return Result{}, ErrChanged
 	}
 	all, err := s.diff(ctx, cur.Tree, tree)
 	if err != nil {

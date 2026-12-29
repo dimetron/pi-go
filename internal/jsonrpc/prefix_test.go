@@ -19,7 +19,7 @@ func TestStreamRunPutsPromptPrefixInFront(t *testing.T) {
 	rig := runtest.NewRig(t, runtest.Fault{Steps: runtest.Script(runtest.Reply("ok"))})
 	s := NewServer(Config{
 		Agent:        rig.Agent,
-		PromptPrefix: func() string { return "[Background subagent finished: handle bg-1]\n\n" },
+		PromptPrefix: func(string) string { return "[Background subagent finished: handle bg-1]\n\n" },
 		NewSession:   func(id string) (*run.Session, error) { return rig.Deps.NewSession(rig.Agent, id) },
 	})
 	var buf bytes.Buffer

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -163,12 +164,31 @@ func quotePrompt(p string) string {
 }
 
 // undoState is a /undo waiting for confirmation.
+//
+// While m.undo is set no turn starts, from the user, the queue or a background
+// result (see startNextPrompt and handleBackground): the agent would write the
+// files being compared or restored. finishUndo starts what was held back.
 type undoState struct {
-	busy    bool // previewing: nothing to confirm yet
-	redo    bool
-	label   string
-	snap    checkpoint.Snapshot
-	changes []checkpoint.Change
+	busy      bool // previewing or restoring: nothing to confirm
+	redo      bool
+	label     string
+	snap      checkpoint.Snapshot
+	previewed string // tree of the previewed state; the restore refuses any other
+	changes   []checkpoint.Change
+}
+
+// finishUndo ends /undo and starts what waited for it: queued prompts first,
+// then background results.
+func (m *model) finishUndo() tea.Cmd {
+	m.undo = nil
+	_, cmd := m.startNextPrompt()
+	cmds := []tea.Cmd{cmd}
+	held := m.heldBackground
+	m.heldBackground = nil
+	for _, r := range held {
+		cmds = append(cmds, m.deliverBackground(r))
+	}
+	return tea.Batch(cmds...)
 }
 
 type undoPreviewMsg struct {
@@ -217,21 +237,20 @@ func (m *model) handleUndoCommand(args []string) (tea.Model, tea.Cmd) {
 		ctx, cancel := context.WithTimeout(context.Background(), undoTimeout)
 		defer cancel()
 		p, err := store.Preview(ctx, snap.Tree)
-		st.changes = p.Changes
+		st.changes, st.previewed = p.Changes, p.Current.Tree
 		return undoPreviewMsg{state: st, err: err}
 	}
 }
 
 // handleUndoPreview lists what a restore would do and asks for confirmation.
 func (m *model) handleUndoPreview(msg undoPreviewMsg) (tea.Model, tea.Cmd) {
-	m.undo = nil
 	if msg.err != nil {
 		m.chatModel.AppendError(fmt.Sprintf("/undo: %v", msg.err))
-		return m, nil
+		return m, m.finishUndo()
 	}
 	if len(msg.state.changes) == 0 {
 		m.chatModel.AppendNotice("Nothing to undo: the files already match " + msg.state.label + ".")
-		return m, nil
+		return m, m.finishUndo()
 	}
 	st := msg.state
 	m.undo = &st
@@ -285,18 +304,17 @@ func (m *model) handleUndoKey(key tea.Key) (tea.Model, tea.Cmd, bool) {
 	switch {
 	case key.Code == tea.KeyEnter:
 		st := *m.undo
-		m.undo = nil
+		m.undo = &undoState{busy: true}
 		store := m.checkpointer().store
 		return m, func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), undoTimeout)
 			defer cancel()
-			res, err := store.Restore(ctx, st.snap.Tree)
+			res, err := store.RestoreFrom(ctx, st.snap.Tree, st.previewed)
 			return undoDoneMsg{state: st, res: res, err: err}
 		}, true
 	case isCancelKey(key):
-		m.undo = nil
 		m.chatModel.AppendMeta("Undo canceled.")
-		return m, nil, true
+		return m, m.finishUndo(), true
 	}
 	return m, nil, true
 }
@@ -304,9 +322,18 @@ func (m *model) handleUndoKey(key tea.Key) (tea.Model, tea.Cmd, bool) {
 // handleUndoDone reports the restore and queues a note for the model: its
 // history still says the files were changed, so the next turn is told.
 func (m *model) handleUndoDone(msg undoDoneMsg) (tea.Model, tea.Cmd) {
+	if errors.Is(msg.err, checkpoint.ErrChanged) {
+		m.undo = nil
+		m.chatModel.AppendNotice("Files changed since that list was made, so nothing was restored. Checking again.")
+		var args []string
+		if msg.state.redo {
+			args = []string{"redo"}
+		}
+		return m.handleUndoCommand(args)
+	}
 	if msg.err != nil {
 		m.chatModel.AppendError(fmt.Sprintf("/undo failed: %v", msg.err))
-		return m, nil
+		return m, m.finishUndo()
 	}
 	m.checkpointer().restored(msg.state.redo, msg.res)
 	var del, other int
@@ -322,7 +349,7 @@ func (m *model) handleUndoDone(msg undoDoneMsg) (tea.Model, tea.Cmd) {
 	m.pendingNote = fmt.Sprintf("[pi: the user ran /undo. %d file(s) were reverted or recreated and %d removed, so the project files now match %s. "+
 		"Edits you made after that point are gone; re-read files before relying on earlier output.]",
 		other, del, msg.state.label)
-	return m, nil
+	return m, m.finishUndo()
 }
 
 // checkpointer returns the model's checkpointer, built on first use from

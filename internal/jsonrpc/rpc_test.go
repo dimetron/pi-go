@@ -577,7 +577,6 @@ func TestServerPromptWithSessionID(t *testing.T) {
 	cancel()
 }
 
-// waitForSocket waits for the socket file to appear.
 // waitForSocket waits until the server accepts connections. The socket file alone
 // is not enough: it exists from bind, just before the server listens.
 func waitForSocket(t *testing.T, path string) {

@@ -113,6 +113,11 @@ type Server struct {
 	// submitted and ended count prompts handed to the session and turns it
 	// finished; the difference is what is running or queued.
 	submitted, started, ended int
+	turnEnds                  int      // turn ends the pump has read, counted or not
+	drop                      *dropped // an abort whose dropped prompts are not settled yet
+	// submitMu makes counting and queueing a prompt one step; see abort. It is
+	// taken before mu.
+	submitMu sync.Mutex
 	// steeringMode and followUpMode are the pi queue modes: "all" or
 	// "one-at-a-time". In one-at-a-time steering only one steer is with the
 	// session at a time; the rest wait in steerQ.
@@ -411,10 +416,15 @@ func (s *Server) submitPrompt(message string, d run.Delivery) {
 		s.settle()
 		return
 	}
+	// With submitMu, abort sees a prompt either both counted and queued or
+	// neither, so what it settles is what the session dropped.
+	s.submitMu.Lock()
 	s.mu.Lock()
 	s.submitted++
 	s.mu.Unlock()
-	if err := s.sess.Submit(run.Input{Text: message}, d); err != nil {
+	err := s.sess.Submit(run.Input{Text: message}, d)
+	s.submitMu.Unlock()
+	if err != nil {
 		s.mu.Lock()
 		s.submitted--
 		s.mu.Unlock()
@@ -501,26 +511,41 @@ func (s *Server) flushSteers() {
 func (s *Server) abort() {
 	s.mu.Lock()
 	s.steerQ, s.steerInFlight = nil, false
-	counted := s.started > s.ended
 	s.mu.Unlock()
 	if s.ensureSession() != nil {
 		return
 	}
-	// The pump counts a turn when it consumes the turn's first event, which can
-	// come after the turn is already running: the session's own answer says
-	// whether there is a turn whose settle the pump will still emit. Settling it
-	// here as "dropped" would put its agent_settled before its agent_start.
-	running := s.sess.Stop(run.StopUser) || counted
-	if !running {
-		s.settleDropped()
-	}
+	// Prompts submitted so far either began (the pump settles each when it
+	// reads its end) or were just dropped. The dropped ones are settled once
+	// the pump has caught up with the turns that began: the event stream lags,
+	// and settling earlier would put their agent_settled before its agent_start.
+	// A prompt accepted after this is not part of the abort.
+	s.submitMu.Lock()
+	s.sess.Stop(run.StopUser)
+	begun := s.sess.Begun()
+	s.mu.Lock()
+	s.drop = &dropped{upTo: s.submitted, afterTurn: begun}
+	s.mu.Unlock()
+	s.submitMu.Unlock()
+	s.settleDropped()
 }
 
-// settleDropped settles every prompt the session dropped on Stop.
+// dropped says which prompts an abort took off the queue: those counted up to
+// upTo that have not been settled when afterTurn turns have ended.
+type dropped struct{ upTo, afterTurn int }
+
+// settleDropped settles the prompts the last abort dropped, once every turn
+// that had begun by then has ended on the wire.
 func (s *Server) settleDropped() {
 	s.mu.Lock()
-	n := s.submitted - s.ended
-	s.ended = s.submitted
+	if s.drop == nil || s.turnEnds < s.drop.afterTurn {
+		s.mu.Unlock()
+		return
+	}
+	n := max(0, s.drop.upTo-s.ended)
+	s.ended += n
+	s.started = max(s.started, s.ended) // they will never start
+	s.drop = nil
 	s.mu.Unlock()
 	for range n {
 		s.settle()
@@ -578,25 +603,25 @@ func (s *Server) pump(events <-chan run.Event) {
 				s.emitPart(ev.Session, part, &dedup)
 			}
 		case run.KindTurnEnd:
-			// abort may already have settled this turn as dropped (it cannot
-			// tell a stopped turn that has not started from one that has).
+			// A turn the session started itself (a background result) was
+			// never counted, so there may be nothing to settle.
 			s.mu.Lock()
 			settled := s.ended >= s.submitted
 			if !settled {
 				s.ended++
 			}
 			s.mu.Unlock()
-			if settled {
-				continue
+			if !settled {
+				if ev.Err != nil {
+					s.emitError(ev.Err)
+				}
+				s.settle()
+				s.flushSteers()
 			}
-			if ev.Err != nil {
-				s.emitError(ev.Err)
-			}
-			s.settle()
-			s.flushSteers()
-			if ev.Outcome == run.OutcomeStopped {
-				s.settleDropped()
-			}
+			s.mu.Lock()
+			s.turnEnds++
+			s.mu.Unlock()
+			s.settleDropped()
 		}
 	}
 }

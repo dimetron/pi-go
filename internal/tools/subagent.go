@@ -249,9 +249,9 @@ func subagentHandlerWith(ctx agent.Context, orch *subagent.Orchestrator, input S
 	switch strings.ToLower(strings.TrimSpace(input.Action)) {
 	case "", "spawn":
 	case "list":
-		return backgroundList(reg)
+		return backgroundList(reg, sessionIDOf(ctx))
 	case "stop":
-		return backgroundStop(reg, input.Handle)
+		return backgroundStop(reg, sessionIDOf(ctx), input.Handle)
 	default:
 		return SubagentOutput{}, fmt.Errorf("unknown action %q: use spawn, list or stop", input.Action)
 	}
@@ -374,10 +374,14 @@ func singleModeHandler(ctx agent.Context, orch *subagent.Orchestrator, input Sub
 // child records it as parent_session_id in its own meta.json. Nil when there
 // is no session to name.
 func parentAttribution(ctx agent.Context) *pisession.AgentContext {
+	return parentAttributionFor(sessionIDOf(ctx))
+}
+
+func sessionIDOf(ctx agent.Context) string {
 	if ctx == nil {
-		return nil
+		return ""
 	}
-	return parentAttributionFor(ctx.SessionID())
+	return ctx.SessionID()
 }
 
 func parentAttributionFor(sessionID string) *pisession.AgentContext {
