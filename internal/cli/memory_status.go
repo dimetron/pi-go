@@ -60,7 +60,7 @@ func runMemoryStatus(dbPath string) error {
 	if status.ModelLoaded {
 		fmt.Println("Search:   semantic + keyword")
 	} else {
-		fmt.Println("Search:   keyword only (ollama embedder unavailable)")
+		fmt.Println("Search:   keyword only (no embedder)")
 	}
 
 	if status.KG != nil {

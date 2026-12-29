@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -148,6 +149,30 @@ func TestRunUpgradePowerShellCommand(t *testing.T) {
 // TestRunUpgradeShellCommand runs the Unix upgrade command against stub
 // downloaders: it must work with only wget (Alpine has no curl or bash) and
 // must fail when the download does.
+// TestRunUpgradeShell checks the installer exit status reaches the caller.
+func TestRunUpgradeShell(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix upgrade path")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not found")
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(sh, filepath.Join(dir, "sh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "curl"), []byte("#!/bin/sh\necho 'exit 3'\n"), 0o755); err != nil { //nolint:gosec // test stub must be executable
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	var exit *exec.ExitError
+	if err := runUpgradeShell("https://example.com/install.sh"); !errors.As(err, &exit) || exit.ExitCode() != 3 {
+		t.Errorf("err = %v, want exit status 3", err)
+	}
+}
+
 func TestRunUpgradeShellCommand(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix upgrade path")

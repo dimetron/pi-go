@@ -75,3 +75,16 @@ func TestSetupPalaceWithContentRegistersTools(t *testing.T) {
 		t.Fatal("closer is nil; the caller defers it unconditionally")
 	}
 }
+
+func TestSetupPalaceKeywordOnlyRegistersTools(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "palace.db")
+	newPalaceAt(t, dbPath)
+	cfg := palaceCfg(dbPath)
+	cfg.Palace.KeywordOnly = true
+
+	tools, _, closeFn := setupPalace(options{palaceEnabled: true}, cfg, nil)
+	t.Cleanup(closeFn)
+	if len(tools) == 0 {
+		t.Fatal("a keyword-only palace with drawers registered no tools")
+	}
+}

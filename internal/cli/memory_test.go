@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dimetron/pi-go/internal/config"
 	"github.com/dimetron/pi-go/internal/palace"
 	"github.com/dimetron/pi-go/internal/testenv"
 )
@@ -223,5 +224,54 @@ func TestPalaceOptions_HonorsKeywordOnly(t *testing.T) {
 	}
 	if cfg.UseOllama || cfg.DBPath != "/db" {
 		t.Errorf("UseOllama = %v, DBPath = %q; want false, /db", cfg.UseOllama, cfg.DBPath)
+	}
+}
+
+// TestMemoryKeywordOnlyEndToEnd mines a project with no embedder configured and
+// then opens the result the way a session does.
+func TestMemoryKeywordOnlyEndToEnd(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	project := t.TempDir()
+	for path, content := range map[string]string{
+		filepath.Join(home, ".pi-go", "config.json"): `{"palace":{"enabled":true,"keyword_only":true}}`,
+		filepath.Join(project, "README.md"):          "The quokka scheduler retries failed jobs three times before giving up on them.\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cmd := newRootCmd()
+	cmd.SetArgs([]string{"memory", "mine", project})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("memory mine: %v", err)
+	}
+
+	enabled := true
+	dbPath := filepath.Join(project, ".pi-go", "palace.db")
+	if err := runMemoryStatus(dbPath); err != nil {
+		t.Errorf("memory status: %v", err)
+	}
+	cfg := config.Config{Palace: &config.PalaceConfig{Enabled: &enabled, KeywordOnly: true, DBPath: dbPath}}
+	tools, _, closePalace := setupPalace(cfg, nil)
+	t.Cleanup(closePalace)
+	if len(tools) == 0 {
+		t.Error("a mined palace registered no tools")
+	}
+}
+
+func TestPalaceDBPath(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	if got, want := palaceDBPath(&config.Config{}), filepath.Join(home, ".pi-go", "palace.db"); got != want {
+		t.Errorf("default = %q, want %q", got, want)
+	}
+	cfg := &config.Config{Palace: &config.PalaceConfig{DBPath: "/custom.db"}}
+	if got := palaceDBPath(cfg); got != "/custom.db" {
+		t.Errorf("configured = %q, want /custom.db", got)
 	}
 }
