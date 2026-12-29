@@ -256,15 +256,45 @@ Hooks run shell commands before or after tool calls. They are configured in `con
 
 | Field | Description |
 |---|---|
-| `event` | `before_tool`, `after_tool`, `turn_complete`, or `user_input_required` |
+| `event` | `before_tool`, `after_tool`, `turn_end`, `turn_complete`, or `user_input_required` |
 | `tool` | Tool name to match (e.g., `write`, `edit`, `bash`) — tool hooks only |
 | `command` | Shell command; tool args passed as JSON on stdin |
 
 The LSP integration uses `after_tool` hooks internally: after `write` or `edit`, gopls formats the file and collects diagnostics automatically.
 
+### Checking a turn before it ends: `turn_end`
+
+A `turn_end` hook runs when the model has given its answer, before the turn is over.
+If the command exits with a non-zero status, the end of its output goes back to
+the model, which keeps working. After three failures in one turn pi stops and
+tells you. A timeout, or a command that cannot start, is reported and does not
+hold the turn.
+
+```json
+{
+  "hooks": [
+    {
+      "event": "turn_end",
+      "tools": ["write", "edit", "bash"],
+      "command": "go vet ./... && go test ./...",
+      "timeout": 300
+    }
+  ]
+}
+```
+
+- `tools` limits the hook to turns that used one of those tools. Without it the
+  hook runs after every answer.
+- `timeout` is in seconds; the default for `turn_end` is 120.
+- These hooks run in the TUI only, not in print, RPC or ACP runs or in subagents.
+
+pi also checks the `todo` list itself: when a turn that used it ends with open
+items, the model is asked once to finish them or update the list. The list is
+what the model reports, so use a `turn_end` hook to verify the work.
+
 ### Lifecycle hooks
 
-Beyond tool events, pi-go fires two lifecycle hooks that let you signal the
+Two more lifecycle hooks only notify: they let you signal the
 host terminal (e.g. agterm) when the agent's state changes:
 
 - `turn_complete` — a turn finished (success or error). Payload: `{"event":"turn_complete","data":{"error":false}}`.

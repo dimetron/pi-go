@@ -130,6 +130,20 @@ func (w *EventWriter) AppendCompaction(at time.Time, info CompactionInfo) error 
 	return w.write(buf.Bytes())
 }
 
+// AppendExtension records pi-go's own data as a standalone extension record.
+func (w *EventWriter) AppendExtension(at time.Time, data map[string]any) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if err := w.begin(); err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	w.writeHeader(&buf, at)
+	w.encodeRecord(&buf, Record{Type: RecordExtension, Extension: &ExtensionPayload{Namespace: ExtPiGo, Data: data}})
+	return w.write(buf.Bytes())
+}
+
 // SetBranch marks the next step as not continuing from the previous event:
 // the session moved to a different line of history. afterEventID is the last
 // event the new line shares with what was written before; empty means it

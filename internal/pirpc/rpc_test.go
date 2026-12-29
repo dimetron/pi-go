@@ -211,7 +211,7 @@ func TestSetModelRefusedDuringTurn(t *testing.T) {
 			return nil, "", "", nil
 		},
 	})
-	s.cancel = func() {} // simulate an in-flight turn
+	s.submitted = 1 // simulate an in-flight turn
 
 	err := s.setModel(context.Background(), "gpt-5.6-luna", "")
 	if err == nil || !strings.Contains(err.Error(), "while a turn is running") {

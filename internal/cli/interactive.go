@@ -13,13 +13,13 @@ import (
 	"sync"
 	"time"
 
-	adkagent "google.golang.org/adk/v2/agent"
-	"google.golang.org/adk/v2/agent/llmagent"
 	adkmodel "google.golang.org/adk/v2/model"
 	adktool "google.golang.org/adk/v2/tool"
 
 	"github.com/dimetron/pi-go/internal/agent"
+	"github.com/dimetron/pi-go/internal/appinit"
 	"github.com/dimetron/pi-go/internal/autocompact"
+	"github.com/dimetron/pi-go/internal/checkpoint"
 	"github.com/dimetron/pi-go/internal/config"
 	"github.com/dimetron/pi-go/internal/extension"
 	"github.com/dimetron/pi-go/internal/guardrail"
@@ -46,6 +46,11 @@ type initResources struct {
 	stdLog     *logger.StdLog // detached before sessionLog closes
 	sessionID  string         // captured for resume hint on exit
 	bashSup    *tools.BashSupervisor
+	// background owns background subagent runs; Shutdown kills every child.
+	background *tools.BackgroundRegistry
+	// approvals is closed first on cleanup, so a tool call waiting on a
+	// permission prompt is refused instead of hanging the shutdown.
+	approvals *tui.Approvals
 	// goalTool is the shared goal_complete controller. Held here between the tool
 	// set being built and the InitResult handing it to the TUI, which is the only
 	// side that knows which cycle is running.
@@ -60,6 +65,9 @@ type initResources struct {
 }
 
 func (r *initResources) cleanup() {
+	if r.approvals != nil {
+		r.approvals.Close()
+	}
 	// Stop backgrounded shell commands first. Nothing else owns them, so a
 	// command still running when the session ends is a leaked process — the
 	// exact failure this supervisor was introduced to prevent.
@@ -84,12 +92,12 @@ func (r *initResources) cleanup() {
 		// prefix of the session and read as complete. The store then has to
 		// outlive the summary, because that is where the summary is written.
 		if r.memSummarizer != nil {
-			summarizeSessionAfterDrain(summarizeParams{
-				store:      r.memStore,
-				summarizer: r.memSummarizer,
-				sessionID:  r.memSessionID,
-				project:    r.memProject,
-				log:        slog.Default(),
+			appinit.SummarizeSessionAfterDrain(appinit.SummarizeParams{
+				Store:      r.memStore,
+				Summarizer: r.memSummarizer,
+				SessionID:  r.memSessionID,
+				Project:    r.memProject,
+				Log:        slog.Default(),
 			}, drainErr, true)
 		}
 	}
@@ -98,6 +106,9 @@ func (r *initResources) cleanup() {
 	}
 	if r.lspMgr != nil {
 		r.lspMgr.Shutdown()
+	}
+	if r.background != nil {
+		r.background.Shutdown()
 	}
 	if r.orch != nil {
 		r.orch.Shutdown()
@@ -232,7 +243,7 @@ func deferredInit(
 	// --- Phase 1: Core tools (fast, needed by everything) ---
 	send("tools", false)
 
-	coreTools, err := deferredInitCoreTools(sandboxRoot, worktreeDir, res)
+	coreOpts, err := deferredInitResources(sandboxRoot, worktreeDir, res)
 	if err != nil {
 		fail(err)
 		return
@@ -263,9 +274,6 @@ func deferredInit(
 		default:
 		}
 	}
-	agentTools, _ := tools.AgentTools(orch, agentEventCB)
-	coreTools = append(coreTools, agentTools...)
-
 	// Stream live shell output to the same channel the subagent cards use. The
 	// prefix keeps the two streams apart; the non-blocking send in agentEventCB
 	// is what keeps a slow UI from stalling a running command.
@@ -273,13 +281,74 @@ func deferredInit(
 		agentEventCB(execID, tui.BashEventKind(kind), content)
 	})
 
-	// Append LSP tools.
-	if ps.lspAvailable {
-		lt, _ := tools.LSPToolsFor(ps.lspMgr, sandbox, resolveLSPMode())
-		coreTools = append(coreTools, lt...)
+	memStore, memRecorder := newDeferredMemory(cfg, cwd)
+
+	// llms.txt documentation sources are cheap to build (no network), so they
+	// attach synchronously here rather than through the deferred loader that
+	// handles MCP servers. Without this the fetch_docs tool exists in one-shot
+	// and piagent modes but never in the interactive TUI. It goes into the tool
+	// list rather than the toolsets: the context gauge's toolsetBytes only
+	// counts *extension.resilientToolset entries, so a local toolset there
+	// would be live for the model yet invisible in the breakdown, and the MCP
+	// panel would list a non-MCP source.
+	var extraTools []adktool.Tool
+	if llms := cfg.LLMSSources(); llms != nil {
+		extraTools = tools.LLMSTools(tools.NewLLMSCachedToolset(llms))
 	}
 
-	coreTools, memStore, memRecorder := appendDeferredMemoryTools(cfg, cwd, coreTools)
+	// A nil *lazyMemoryStore must not become a non-nil memory.Store.
+	var memToolStore memory.Store
+	if memStore != nil {
+		memToolStore = memStore
+	}
+	sessionsPath, sessionSvc, err := openSessionService()
+	if err != nil {
+		fail(err)
+		return
+	}
+	// Permission "ask" rules prompt in the transcript. permLog is attached once
+	// the session log exists; before that diagnostics are dropped (stderr is the
+	// TUI's screen).
+	approvals := tui.NewApprovals()
+	res.approvals = approvals
+	var permLog *logger.Logger
+	built, err := appinit.Build(appinit.Options{
+		Approver: approvals,
+		Logf: func(format string, args ...any) {
+			if permLog != nil {
+				permLog.Info(fmt.Sprintf(format, args...))
+			}
+		},
+		Config:         cfg,
+		Provider:       providerName,
+		Sandbox:        sandbox,
+		BashSup:        bashSup,
+		Sessions:       sessionSvc,
+		MaxSteps:       flagMaxSteps,
+		WebSearch:      flagWebSearch,
+		CoreOptions:    coreOpts,
+		Orchestrator:   orch,
+		AgentEvent:     agentEventCB,
+		LSP:            ps.lspMgr,
+		LSPMode:        resolveLSPMode(),
+		MemoryStore:    memToolStore,
+		MemoryRecorder: memRecorder,
+		ExtraTools:     extraTools,
+		Toolsets:       ps.mcpToolsets,
+		Warn:           func(string, ...any) {}, // stderr belongs to the TUI
+	})
+	if err != nil {
+		fail(err)
+		return
+	}
+	coreTools := built.Tools
+	// Finished background subagents reach the TUI through a channel; the TUI
+	// turns each into a follow-up on whichever run session is current.
+	bgSink, bgCh := tui.NewBackgroundSink()
+	if built.Background != nil {
+		built.Background.SetSink(bgSink)
+		res.background = built.Background
+	}
 
 	// Build system instruction. The parts are kept so the context gauge can
 	// attribute overhead to each section; composing them here is what keeps the
@@ -287,27 +356,9 @@ func deferredInit(
 	instructionParts := buildDeferredInstructionParts()
 	instruction := instructionParts.String()
 
-	cbs := buildDeferredCallbacks(cfg, providerName, sandbox, ps.lspMgr, memRecorder)
+	cbs := built.Callbacks
 
-	// Session service.
-	sessionsPath, sessionSvc, err := openSessionService()
-	if err != nil {
-		fail(err)
-		return
-	}
-
-	mcpToolsets := ps.mcpToolsets
-	// llms.txt documentation sources are cheap to build (no network), so they
-	// attach synchronously here rather than through the deferred loader that
-	// handles MCP servers. Without this the fetch_docs tool exists in one-shot
-	// and piagent modes but never in the interactive TUI. It goes into
-	// coreTools rather than mcpToolsets: the context gauge's toolsetBytes only
-	// counts *extension.resilientToolset entries, so a local toolset there
-	// would be live for the model yet invisible in the breakdown, and the MCP
-	// panel would list a non-MCP source.
-	if llms := cfg.LLMSSources(); llms != nil {
-		coreTools = append(coreTools, tools.LLMSTools(tools.NewLLMSCachedToolset(llms))...)
-	}
+	mcpToolsets := built.Toolsets
 	// Gemini search grounding (see agent.GeminiGroundingTool doc).
 	//
 	// APPEND — never replace. Assigning coreTools = []adktool.Tool{gTool} here
@@ -339,6 +390,7 @@ func deferredInit(
 	sessionLog, logErr := logger.New()
 	if logErr == nil {
 		res.sessionLog = sessionLog
+		permLog = sessionLog
 		res.stdLog.Attach(sessionLog)
 		// --trace-http entries are dropped until the log file exists; the
 		// transport is built before this point. See the matching note in
@@ -354,10 +406,10 @@ func deferredInit(
 		Instruction:          instruction,
 		SessionService:       sessionSvc,
 		Version:              versionString(),
-		BeforeToolCallbacks:  cbs.beforeTool,
-		AfterToolCallbacks:   cbs.afterTool,
-		BeforeModelCallbacks: cbs.beforeModel,
-		AfterModelCallbacks:  cbs.afterModel,
+		BeforeToolCallbacks:  cbs.BeforeTool,
+		AfterToolCallbacks:   cbs.AfterTool,
+		BeforeModelCallbacks: cbs.BeforeModel,
+		AfterModelCallbacks:  cbs.AfterModel,
 		Logger:               sessionLog,
 	})
 	if err != nil {
@@ -378,10 +430,10 @@ func deferredInit(
 	// only ever rewritten between turns. It shares the caller's notice channel
 	// — a buffered, non-blocking send, so a compaction notice never blocks the
 	// turn if the TUI is momentarily busy.
-	if hook := autocompact.BuildHook(autocompact.Deps{
+	compactDeps := autocompact.Deps{
 		SessionSvc:    sessionSvc,
 		Tracker:       tokenTracker,
-		Deduper:       cbs.deduper,
+		Deduper:       cbs.Deduper,
 		Cfg:           autocompact.ConfigFrom(cfg),
 		Log:           sessionLog,
 		SummarizerLLM: llm,
@@ -391,9 +443,12 @@ func deferredInit(
 			default:
 			}
 		},
-	}); hook != nil {
+	}
+	if hook := autocompact.BuildHook(compactDeps); hook != nil {
 		ag.SetPreTurnHook(hook)
 	}
+	// A context overflow mid-run compacts once and resumes (run session).
+	built.Run.Compact = autocompact.ForceCompact(compactDeps)
 
 	// Capture ACP subagent events (claude, gemini) under the session dir.
 	res.orch.SetACPLogPath(filepath.Join(sessionsPath, sessionID, "acp.jsonl"))
@@ -403,6 +458,15 @@ func deferredInit(
 	if logErr == nil {
 		sessionLog.SessionStart(sessionID, llm.Name(), providerName, provider.BackendName(provider.Info{Provider: providerName}, config.APIKeys()[providerName], baseURL), baseURL, "interactive")
 	}
+
+	// File checkpoints, one per user turn, back /undo. Off (with one notice)
+	// when the project is unsuitable.
+	checkpoints := openCheckpoints(ctx, filepath.Join(sessionsPath, sessionID), cwd, func(msg string) {
+		select {
+		case noticeCh <- msg:
+		default:
+		}
+	})
 
 	// Commit message function.
 	commitMsgFn := buildCommitMsgFunc(ctx, cfg)
@@ -414,6 +478,7 @@ func deferredInit(
 		Done: true,
 		Result: &tui.InitResult{
 			Agent:             ag,
+			Run:               built.Run,
 			SessionID:         sessionID,
 			SessionTitle:      defaultTitle,
 			Resumed:           resumed,
@@ -428,7 +493,7 @@ func deferredInit(
 			ContextBreakdown: buildContextBreakdown(
 				instructionParts, coreTools, mcpToolsets, ps.skills, ps.agentConfigs),
 			TokenTracker:    tokenTracker,
-			CompactMetrics:  cbs.compactMetrics,
+			CompactMetrics:  cbs.CompactMetrics,
 			GitBranch:       ps.gitBranch,
 			DiffAdded:       ps.diffAdded,
 			DiffRemoved:     ps.diffRemoved,
@@ -436,6 +501,9 @@ func deferredInit(
 			BaseInstruction: instruction,
 			MCPToolsets:     ps.mcpToolsets,
 			MCPServers:      buildMCPServerConfigs(cfg),
+			Approvals:       approvals,
+			Checkpoints:     checkpoints,
+			BackgroundCh:    bgCh,
 		},
 	}
 
@@ -444,38 +512,28 @@ func deferredInit(
 	}
 }
 
-// deferredInitCoreTools builds the sandbox, the bash supervisor and the core
-// tool set. Both the sandbox and the supervisor are recorded on res as soon as
-// they exist, so a later failure here still leaves them for cleanup to close.
-func deferredInitCoreTools(sandboxRoot, worktreeDir string, res *initResources) ([]adktool.Tool, error) {
-	sandbox, err := tools.NewSandbox(sandboxRoot, worktreeDir)
+// deferredInitResources opens the sandbox and the bash supervisor the tool list
+// is built around, and records both on res so a later init failure still closes
+// them. The tools themselves are assembled by appinit.Build once the
+// orchestrator and LSP manager exist; the returned options carry the goal tool,
+// which only the TUI has.
+func deferredInitResources(sandboxRoot, worktreeDir string, res *initResources) ([]tools.CoreOption, error) {
+	// ~/.pi-go is added to the sandbox for agent tools (logs, sessions, config);
+	// a failure to add it is not reported, since stderr belongs to the TUI.
+	sandbox, _, err := appinit.NewSandbox(sandboxRoot, worktreeDir)
 	if err != nil {
-		return nil, fmt.Errorf("creating sandbox: %w", err)
+		return nil, err
 	}
 	res.sandbox = sandbox
-
-	// Allow agent tools to access ~/.pi-go/ (logs, sessions, config).
-	if home, hErr := os.UserHomeDir(); hErr == nil {
-		_ = sandbox.AddExtraDir(filepath.Join(home, ".pi-go"), tools.WithProtected(tools.PiHomeProtected()...))
-	}
 
 	// The supervisor is built here, before the UI event channel exists, because
 	// the bash tool needs it at construction time. Its sink is attached later,
 	// once there is somewhere to stream to.
-	bashSup := tools.NewBashSupervisor()
-	res.bashSup = bashSup
+	res.bashSup = tools.NewBashSupervisor()
 
 	goalOpt, goalTool := tools.WithGoal()
 	res.goalTool = goalTool
-	coreTools, err := tools.CoreTools(sandbox, append(coreToolOptions(bashSup), goalOpt)...)
-	if err != nil {
-		return nil, fmt.Errorf("creating core tools: %w", err)
-	}
-	bashCtlTools, err := tools.BashControlTools(bashSup)
-	if err != nil {
-		return nil, fmt.Errorf("creating bash control tools: %w", err)
-	}
-	return append(coreTools, bashCtlTools...), nil
+	return []tools.CoreOption{goalOpt}, nil
 }
 
 // deferredParallelState collects what the phase-2 goroutines discover. Fields
@@ -575,18 +633,14 @@ func runDeferredInitPhase2(ctx context.Context, cfg config.Config, cwd string, s
 	return &ps
 }
 
-// appendDeferredMemoryTools adds the memory tools when memory is enabled and
-// returns the lazy store and observation recorder they run against. Both are
-// nil when memory is off, which is what gates the post-UI memory init.
-func appendDeferredMemoryTools(cfg config.Config, cwd string, coreTools []adktool.Tool) ([]adktool.Tool, *lazyMemoryStore, *deferredMemoryRecorder) {
+// newDeferredMemory returns the lazy store and observation recorder the memory
+// tools and callback run against. Both are nil when memory is off, which is
+// what gates the post-UI memory init.
+func newDeferredMemory(cfg config.Config, cwd string) (*lazyMemoryStore, *appinit.MemoryRecorder) {
 	if !deferredMemoryEnabled(cfg) {
-		return coreTools, nil, nil
+		return nil, nil
 	}
-	memStore := newLazyMemoryStore()
-	if memTools, memErr := tools.MemoryTools(memStore); memErr == nil {
-		coreTools = append(coreTools, memTools...)
-	}
-	return coreTools, memStore, newDeferredMemoryRecorder(cfg, cwd)
+	return newLazyMemoryStore(), appinit.NewMemoryRecorder(cfg, cwd)
 }
 
 // buildDeferredInstructionParts returns the system instruction as its parts:
@@ -596,75 +650,6 @@ func buildDeferredInstructionParts() agent.InstructionParts {
 		return agent.InstructionParts{Base: flagSystem}
 	}
 	return agent.LoadInstructionParts(agent.SystemInstruction)
-}
-
-// deferredCallbacks is the callback wiring for the interactive agent, plus the
-// two objects the caller still needs a handle on: the deduper the auto-compact
-// hook shares, and the metrics the context gauge reads.
-type deferredCallbacks struct {
-	beforeTool     []llmagent.BeforeToolCallback
-	afterTool      []llmagent.AfterToolCallback
-	beforeModel    []llmagent.BeforeModelCallback
-	afterModel     []llmagent.AfterModelCallback
-	deduper        *tools.ResultDeduper
-	compactMetrics *tools.CompactMetrics
-}
-
-// buildDeferredCallbacks assembles the tool and model callback chains in the
-// order they must run.
-func buildDeferredCallbacks(
-	cfg config.Config,
-	providerName string,
-	sandbox *tools.Sandbox,
-	lspMgr *lsp.Manager,
-	memRecorder *deferredMemoryRecorder,
-) deferredCallbacks {
-	compactorCfg := compactorConfigFrom(cfg)
-	compactMetrics := tools.NewCompactMetrics()
-	compactorCB := tools.BuildCompactorCallback(compactorCfg, compactMetrics)
-	resultDeduper := tools.NewResultDeduper()
-
-	hooks := convertHooks(cfg.Hooks)
-	beforeCBs := extension.BuildBeforeToolCallbacks(hooks)
-	afterCBs := extension.BuildAfterToolCallbacks(hooks)
-
-	// Always add OTEL tracing callbacks so all tool calls are traced.
-	tracingBefore, tracingAfter := extension.BuildTracingCallbacks()
-	beforeCBs = append(beforeCBs, tracingBefore...)
-	afterCBs = append(afterCBs, tracingAfter...)
-	if lspMgr != nil {
-		afterCBs = append(afterCBs, lsp.BuildLSPAfterToolCallback(lspMgr))
-	}
-	// Dedup runs BEFORE the compactor: its hash must cover the bytes the tool
-	// produced, not the truncated form. Compaction is lossy, so hashing after it
-	// makes two different results collide and the second is wrongly reported as
-	// "content is unchanged". See the note in cli.go where the same chain is
-	// wired for non-interactive runs.
-	afterCBs = append(afterCBs, tools.BuildDedupCallback(resultDeduper), compactorCB)
-
-	// LLM tracing: before/after model callbacks emit spans per LLM invocation.
-	llmBefore, llmAfter := extension.BuildLLMTracingCallbacks(providerName)
-
-	// Inject image bytes (screenshots) as visible InlineData parts for the model.
-	llmBefore = append(llmBefore, extension.BuildReadImageCallback(sandbox, providerName))
-
-	if memRecorder != nil {
-		afterCBs = append(afterCBs, memRecorder.afterTool)
-	}
-
-	// Fold the after-tool chain into the single callback ADK runs. ADK's
-	// Flow.invokeAfterToolCallbacks returns at the first callback that yields a
-	// non-nil result, and every callback above returns the result map, so
-	// passing the slice would run only the first and skip the rest — which is
-	// how dedup, the compactor and memory recording were all dead in production.
-	return deferredCallbacks{
-		beforeTool:     beforeCBs,
-		afterTool:      extension.ComposeAfterToolChain(afterCBs),
-		beforeModel:    llmBefore,
-		afterModel:     llmAfter,
-		deduper:        resultDeduper,
-		compactMetrics: compactMetrics,
-	}
 }
 
 // resolveDeferredSession returns the session to run in — the one named by
@@ -822,62 +807,6 @@ func (s *lazyMemoryStore) Close() error {
 	return nil
 }
 
-type deferredMemoryRecorder struct {
-	mu            sync.RWMutex
-	project       string
-	excludedTools map[string]bool
-	sessionID     string
-	worker        *memory.Worker
-}
-
-func newDeferredMemoryRecorder(cfg config.Config, project string) *deferredMemoryRecorder {
-	excluded := make(map[string]bool)
-	if cfg.Memory != nil {
-		for _, name := range cfg.Memory.ExcludedTools {
-			excluded[name] = true
-		}
-	}
-	return &deferredMemoryRecorder{
-		project:       project,
-		excludedTools: excluded,
-	}
-}
-
-func (r *deferredMemoryRecorder) setReady(sessionID string, worker *memory.Worker) {
-	r.mu.Lock()
-	r.sessionID = sessionID
-	r.worker = worker
-	r.mu.Unlock()
-}
-
-func (r *deferredMemoryRecorder) afterTool(_ adkagent.Context, t adktool.Tool, args, result map[string]any, toolErr error) (map[string]any, error) {
-	if toolErr != nil {
-		return result, nil
-	}
-
-	name := t.Name()
-	r.mu.RLock()
-	worker := r.worker
-	sessionID := r.sessionID
-	excluded := r.excludedTools[name]
-	project := r.project
-	r.mu.RUnlock()
-
-	if worker == nil || sessionID == "" || excluded {
-		return result, nil
-	}
-
-	worker.Enqueue(memory.RawObservation{
-		SessionID:  sessionID,
-		Project:    project,
-		ToolName:   name,
-		ToolInput:  args,
-		ToolOutput: result,
-		Timestamp:  time.Now(),
-	})
-	return result, nil
-}
-
 func initMemoryAfterUI(
 	ctx context.Context,
 	cfg config.Config,
@@ -886,7 +815,7 @@ func initMemoryAfterUI(
 	orch *subagent.Orchestrator,
 	llm adkmodel.LLM,
 	store *lazyMemoryStore,
-	recorder *deferredMemoryRecorder,
+	recorder *appinit.MemoryRecorder,
 	res *initResources,
 ) {
 	memCfg := deferredMemoryConfig(cfg)
@@ -930,40 +859,17 @@ func initMemoryAfterUI(
 	res.memStore = memStore
 	res.memWorker = worker
 	if recorder != nil {
-		recorder.setReady(sessionID, worker)
+		recorder.SetReady(sessionID, worker)
 	}
 	store.setReady(memStore, nil)
 }
 
 func deferredMemoryConfig(cfg config.Config) config.MemoryConfig {
-	memCfg := config.MemoryDefaults()
-	if cfg.Memory == nil {
-		return memCfg
-	}
-	if cfg.Memory.DBPath != "" {
-		memCfg.DBPath = cfg.Memory.DBPath
-	}
-	if cfg.Memory.TokenBudget > 0 {
-		memCfg.TokenBudget = cfg.Memory.TokenBudget
-	}
-	if cfg.Memory.MaxPending > 0 {
-		memCfg.MaxPending = cfg.Memory.MaxPending
-	}
-	if cfg.Memory.LookbackHours > 0 {
-		memCfg.LookbackHours = cfg.Memory.LookbackHours //nolint:govet // reserved for future use
-	}
-	return memCfg
+	return appinit.MemoryConfigFrom(cfg)
 }
 
 func deferredMemoryDBPath(memCfg config.MemoryConfig) string {
-	if memCfg.DBPath != "" {
-		return memCfg.DBPath
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, ".pi-go", "memory", "claude-mem.db")
+	return appinit.MemoryDBPath(memCfg)
 }
 
 func deferredInitTotal(cfg config.Config) int {
@@ -1057,21 +963,7 @@ func countUntrackedLines(ctx context.Context, cwd string) int {
 
 // buildMCPServerConfigs converts config.MCPServer slice to extension.MCPServerConfig slice.
 func buildMCPServerConfigs(cfg config.Config) []extension.MCPServerConfig {
-	if cfg.MCP == nil {
-		return nil
-	}
-	out := make([]extension.MCPServerConfig, len(cfg.MCP.Servers))
-	for i, s := range cfg.MCP.Servers {
-		out[i] = extension.MCPServerConfig{
-			Name:    s.Name,
-			Command: s.Command,
-			Args:    s.Args,
-			URL:     s.URL,
-			Headers: s.Headers,
-			OAuth:   s.OAuth,
-		}
-	}
-	return out
+	return appinit.MCPServerConfigs(cfg)
 }
 
 // buildSwitchedLLM creates a new LLM instance for the given model name using
@@ -1296,4 +1188,20 @@ func planAutoFixEnabled(cfg config.Config) bool {
 		return true
 	}
 	return *cfg.PlanAutoFix
+}
+
+// openCheckpoints opens the checkpoint store for a session directory. A project
+// that cannot be checkpointed (home or root directory, no git, too large)
+// yields nil and one notice; the session runs without /undo.
+func openCheckpoints(ctx context.Context, sessionDir, project string, notify func(string)) *checkpoint.Store {
+	store, err := checkpoint.Open(ctx, checkpoint.Config{SessionDir: sessionDir, Project: project})
+	if err == nil {
+		return store
+	}
+	if d, ok := checkpoint.Disabled(err); ok {
+		notify(d.Error() + " (/undo is unavailable)")
+	} else {
+		notify("checkpoints unavailable: " + err.Error() + " (/undo is unavailable)")
+	}
+	return nil
 }

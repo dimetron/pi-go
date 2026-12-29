@@ -28,6 +28,12 @@ import (
 // "cmd /c start", which opens the runner's actual browser.
 const testBrowserStubEnv = "PI_TEST_BROWSER_STUB"
 
+// realHome and realUserProfile are the values TestMain replaces. A test that
+// runs the go tool needs them: under the temporary HOME it would download the
+// whole module cache into it, and that cache is read-only, so the cleanup below
+// would fail and leave more than 1 GB behind on every run.
+var realHome, realUserProfile = os.Getenv("HOME"), os.Getenv("USERPROFILE")
+
 func TestMain(m *testing.M) {
 	if os.Getenv(testBrowserStubEnv) != "" {
 		os.Exit(0)
@@ -54,6 +60,10 @@ func TestMain(m *testing.M) {
 
 	code := m.Run()
 
+	if _, err := os.Stat(filepath.Join(dir, "go", "pkg", "mod")); err == nil {
+		fmt.Fprintf(os.Stderr, "a test ran the go tool under the temporary HOME and left a module cache in %s\n", dir)
+		code = 1
+	}
 	os.RemoveAll(dir)
 	os.Exit(code)
 }

@@ -90,6 +90,11 @@ type Meta struct {
 	// Agent records this session's place in a /run or /plan agent tree. It is
 	// absent for ordinary interactive sessions.
 	Agent *AgentContext `json:"agentContext,omitempty"`
+
+	// ParentSessionID is the session that spawned this one as a subagent. It
+	// mirrors Agent.ParentID at the top level so a child can be tied to its
+	// parent without knowing the agent-context layout.
+	ParentSessionID string `json:"parent_session_id,omitempty"`
 }
 
 // GoalStatus is where a session objective sits in its lifecycle.
@@ -792,6 +797,31 @@ func (s *FileService) SetSessionTitle(sessionID, title string) error {
 	return writeMeta(filepath.Join(s.baseDir, sessionID), &sess.meta)
 }
 
+// RecordStats appends a pi-go stats record (event names what was measured) to the
+// session's ATIF v2.0 events document. The record is not part of the history.
+func (s *FileService) RecordStats(sessionID, event string, data map[string]any) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sess, ok := s.sessions[sessionID]
+	if !ok {
+		loaded, err := s.loadSessionUnchecked(sessionID)
+		if err != nil {
+			return err
+		}
+		sess = loaded
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.atifEvents == nil {
+		return nil
+	}
+	now := time.Now()
+	rec := map[string]any{"event": event, "time": now.UTC().Format(time.RFC3339Nano)}
+	maps.Copy(rec, data)
+	return sess.atifEvents.AppendExtension(now, rec)
+}
+
 // SetSessionWorkDir records the working directory a session runs in and
 // persists it to meta.json. Create captures the process's own cwd, which is
 // right for the CLI but not for a server that hosts sessions for directories
@@ -912,6 +942,10 @@ func (s *FileService) UpdateAgentContext(sessionID string, ctx *AgentContext) er
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	sess.meta.Agent = ctx
+	sess.meta.ParentSessionID = ""
+	if ctx != nil {
+		sess.meta.ParentSessionID = ctx.ParentID
+	}
 	sessionDir := filepath.Join(s.baseDir, sessionID)
 	return writeMeta(sessionDir, &sess.meta)
 }

@@ -73,17 +73,25 @@ type ReadOutput struct {
 	// this tool can return, because an invisible non-answer costs a turn to
 	// discover and another to work around.
 	Note string `json:"note,omitempty"`
+	// FullOutputPath is a file holding the whole text this call cut short
+	// (secret-redacted, size-capped). Empty when nothing was cut or the session
+	// has no directory to keep it in.
+	FullOutputPath string `json:"full_output_path,omitempty"`
 }
 
 func newReadTool(sb *Sandbox, ledger *ReadLedger) (tool.Tool, error) {
 	return newTool("read", `Read a file's contents. Returns the content with line numbers.
 
 offset is 1-based. Large files come back a window at a time; next_offset is the exact offset to pass to continue.`,
-		func(_ agent.Context, input ReadInput) (ReadOutput, error) {
+		func(ctx agent.Context, input ReadInput) (ReadOutput, error) {
 			// The ledger must be threaded through here, not dropped: write
 			// gates on it, so a read that does not record leaves every
 			// overwrite of an existing file permanently rejected.
-			return readHandlerWithLedger(sb, input, ledger)
+			out, err := readHandlerWithLedger(sb, input, ledger)
+			if err == nil && out.Truncated {
+				out.FullOutputPath = spillRead(ctx, sb, input.FilePath)
+			}
+			return out, err
 		}, map[string]string{
 			// The model reaches for all of these; repairing them costs nothing
 			// and each one otherwise burns a turn on a schema error.
@@ -470,4 +478,39 @@ func countFileLines(sb *Sandbox, path string) (int, error) {
 		lines++ // the file ends mid-line; that partial line still counts
 	}
 	return lines, nil
+}
+
+// spillRead writes the whole of a file the read tool cut short to the session's
+// tool-output directory and returns its path ("" when it cannot). A notebook is
+// spilled as the rendering the model was shown, not as its JSON.
+func spillRead(ctx agent.Context, sb *Sandbox, filePath string) string {
+	if spillPath(ctx, "") == "" {
+		return ""
+	}
+	path, _, err := resolveReadPath(sb, filePath)
+	if err != nil {
+		return ""
+	}
+	f, err := sb.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	prefix := make([]byte, sniffLen)
+	n, _ := io.ReadFull(f, prefix)
+	if classifyContent(prefix[:n], path) == kindNotebook {
+		data, err := sb.ReadFile(path)
+		if err != nil {
+			return ""
+		}
+		rendered, err := renderNotebook(data)
+		if err != nil {
+			return ""
+		}
+		return Spill(ctx, rendered)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return ""
+	}
+	return spillReader(ctx, f)
 }

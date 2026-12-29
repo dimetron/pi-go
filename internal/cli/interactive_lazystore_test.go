@@ -7,6 +7,7 @@ import (
 
 	adktool "google.golang.org/adk/v2/tool"
 
+	"github.com/dimetron/pi-go/internal/appinit"
 	"github.com/dimetron/pi-go/internal/config"
 	"github.com/dimetron/pi-go/internal/memory"
 	"github.com/dimetron/pi-go/internal/testenv"
@@ -171,17 +172,17 @@ func TestAfterTool(t *testing.T) {
 
 	excludeName := "secret-tool"
 	cfg := config.Config{Memory: &config.MemoryConfig{ExcludedTools: []string{excludeName}}}
-	rec := newDeferredMemoryRecorder(cfg, "proj")
+	rec := appinit.NewMemoryRecorder(cfg, "proj")
 
 	result := map[string]any{"content": "ok"}
 
 	// toolErr set → returns result unchanged, no enqueue.
-	if out, _ := rec.afterTool(nil, mockNamedTool{name: "read"}, nil, result, errors.New("boom")); out["content"] != "ok" {
+	if out, _ := rec.AfterTool(nil, mockNamedTool{name: "read"}, nil, result, errors.New("boom")); out["content"] != "ok" {
 		t.Error("expected result passthrough on tool error")
 	}
 
 	// worker nil → returns result unchanged.
-	if out, _ := rec.afterTool(nil, mockNamedTool{name: "read"}, nil, result, nil); out["content"] != "ok" {
+	if out, _ := rec.AfterTool(nil, mockNamedTool{name: "read"}, nil, result, nil); out["content"] != "ok" {
 		t.Error("expected result passthrough when worker is nil")
 	}
 
@@ -189,8 +190,8 @@ func TestAfterTool(t *testing.T) {
 	// excluded tool is skipped while a normal tool is enqueued.
 	store := newMemStore(t)
 	worker := memory.NewWorker(store, nil, 10)
-	rec.setReady("sess-1", worker)
+	rec.SetReady("sess-1", worker)
 
-	rec.afterTool(nil, mockNamedTool{name: excludeName}, map[string]any{"a": 1}, result, nil) //nolint:errcheck
-	rec.afterTool(nil, mockNamedTool{name: "read"}, map[string]any{"a": 1}, result, nil)      //nolint:errcheck
+	rec.AfterTool(nil, mockNamedTool{name: excludeName}, map[string]any{"a": 1}, result, nil) //nolint:errcheck
+	rec.AfterTool(nil, mockNamedTool{name: "read"}, map[string]any{"a": 1}, result, nil)      //nolint:errcheck
 }

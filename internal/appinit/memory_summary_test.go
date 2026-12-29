@@ -1,4 +1,4 @@
-package cli
+package appinit
 
 import (
 	"context"
@@ -125,12 +125,12 @@ func TestSummarizeSessionAfterDrain_WritesSummary(t *testing.T) {
 	store := &summaryRecordingStore{observations: observationsFor("sess-1")}
 	llm := &summaryLLM{reply: validSummaryJSON}
 
-	summarizeSessionAfterDrain(summarizeParams{
-		store:      store,
-		summarizer: memory.NewSessionSummarizer(store, llm),
-		sessionID:  "sess-1",
-		project:    "/proj",
-		log:        quietLogger(),
+	SummarizeSessionAfterDrain(SummarizeParams{
+		Store:      store,
+		Summarizer: memory.NewSessionSummarizer(store, llm),
+		SessionID:  "sess-1",
+		Project:    "/proj",
+		Log:        quietLogger(),
 	}, nil, true)
 
 	if len(store.summaries) != 1 {
@@ -155,12 +155,12 @@ func TestSummarizeSessionAfterDrain_SkipsOnDrainTimeout(t *testing.T) {
 	store := &summaryRecordingStore{observations: observationsFor("sess-1")}
 	llm := &summaryLLM{reply: validSummaryJSON}
 
-	summarizeSessionAfterDrain(summarizeParams{
-		store:      store,
-		summarizer: memory.NewSessionSummarizer(store, llm),
-		sessionID:  "sess-1",
-		project:    "/proj",
-		log:        quietLogger(),
+	SummarizeSessionAfterDrain(SummarizeParams{
+		Store:      store,
+		Summarizer: memory.NewSessionSummarizer(store, llm),
+		SessionID:  "sess-1",
+		Project:    "/proj",
+		Log:        quietLogger(),
 	}, context.DeadlineExceeded, true)
 
 	if len(store.summaries) != 0 {
@@ -177,12 +177,12 @@ func TestSummarizeSessionAfterDrain_NoModelIsANoop(t *testing.T) {
 	store := &summaryRecordingStore{observations: observationsFor("sess-1")}
 	llm := &summaryLLM{reply: validSummaryJSON}
 
-	summarizeSessionAfterDrain(summarizeParams{
-		store:      store,
-		summarizer: memory.NewSessionSummarizer(store, llm),
-		sessionID:  "sess-1",
-		project:    "/proj",
-		log:        quietLogger(),
+	SummarizeSessionAfterDrain(SummarizeParams{
+		Store:      store,
+		Summarizer: memory.NewSessionSummarizer(store, llm),
+		SessionID:  "sess-1",
+		Project:    "/proj",
+		Log:        quietLogger(),
 	}, nil, false)
 
 	if got := llm.callCount(); got != 0 {
@@ -199,12 +199,12 @@ func TestSummarizeSessionAfterDrain_NoObservationsMakesNoCall(t *testing.T) {
 	store := &summaryRecordingStore{}
 	llm := &summaryLLM{reply: validSummaryJSON}
 
-	summarizeSessionAfterDrain(summarizeParams{
-		store:      store,
-		summarizer: memory.NewSessionSummarizer(store, llm),
-		sessionID:  "sess-empty",
-		project:    "/proj",
-		log:        quietLogger(),
+	SummarizeSessionAfterDrain(SummarizeParams{
+		Store:      store,
+		Summarizer: memory.NewSessionSummarizer(store, llm),
+		SessionID:  "sess-empty",
+		Project:    "/proj",
+		Log:        quietLogger(),
 	}, nil, true)
 
 	if got := llm.callCount(); got != 0 {
@@ -220,12 +220,12 @@ func TestSummarizeSessionAfterDrain_StoreReadErrorSkipsModel(t *testing.T) {
 	store := &summaryRecordingStore{observationsErr: errors.New("db is gone")}
 	llm := &summaryLLM{reply: validSummaryJSON}
 
-	summarizeSessionAfterDrain(summarizeParams{
-		store:      store,
-		summarizer: memory.NewSessionSummarizer(store, llm),
-		sessionID:  "sess-1",
-		project:    "/proj",
-		log:        quietLogger(),
+	SummarizeSessionAfterDrain(SummarizeParams{
+		Store:      store,
+		Summarizer: memory.NewSessionSummarizer(store, llm),
+		SessionID:  "sess-1",
+		Project:    "/proj",
+		Log:        quietLogger(),
 	}, nil, true)
 
 	if got := llm.callCount(); got != 0 {
@@ -242,12 +242,12 @@ func TestSummarizeSessionAfterDrain_MalformedReplyStoresNothing(t *testing.T) {
 	store := &summaryRecordingStore{observations: observationsFor("sess-1")}
 	llm := &summaryLLM{reply: "not json at all"}
 
-	summarizeSessionAfterDrain(summarizeParams{
-		store:      store,
-		summarizer: memory.NewSessionSummarizer(store, llm),
-		sessionID:  "sess-1",
-		project:    "/proj",
-		log:        quietLogger(),
+	SummarizeSessionAfterDrain(SummarizeParams{
+		Store:      store,
+		Summarizer: memory.NewSessionSummarizer(store, llm),
+		SessionID:  "sess-1",
+		Project:    "/proj",
+		Log:        quietLogger(),
 	}, nil, true)
 
 	if len(store.summaries) != 0 {
@@ -261,12 +261,12 @@ func TestSummarizeSessionAfterDrain_EmptySessionIDIsANoop(t *testing.T) {
 	store := &summaryRecordingStore{observations: observationsFor("sess-1")}
 	llm := &summaryLLM{reply: validSummaryJSON}
 
-	summarizeSessionAfterDrain(summarizeParams{
-		store:      store,
-		summarizer: memory.NewSessionSummarizer(store, llm),
-		sessionID:  "",
-		project:    "/proj",
-		log:        quietLogger(),
+	SummarizeSessionAfterDrain(SummarizeParams{
+		Store:      store,
+		Summarizer: memory.NewSessionSummarizer(store, llm),
+		SessionID:  "",
+		Project:    "/proj",
+		Log:        quietLogger(),
 	}, nil, true)
 
 	if got := llm.callCount(); got != 0 || len(store.summaries) != 0 {
@@ -283,19 +283,19 @@ func TestSummarizeSessionAfterDrain_ModelErrorStoresNothing(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		summarizeSessionAfterDrain(summarizeParams{
-			store:      store,
-			summarizer: memory.NewSessionSummarizer(store, llm),
-			sessionID:  "sess-1",
-			project:    "/proj",
-			log:        quietLogger(),
+		SummarizeSessionAfterDrain(SummarizeParams{
+			Store:      store,
+			Summarizer: memory.NewSessionSummarizer(store, llm),
+			SessionID:  "sess-1",
+			Project:    "/proj",
+			Log:        quietLogger(),
 		}, nil, true)
 	}()
 
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
-		t.Fatal("summarizeSessionAfterDrain did not return")
+		t.Fatal("SummarizeSessionAfterDrain did not return")
 	}
 
 	if len(store.summaries) != 0 {
@@ -319,11 +319,11 @@ func TestDerefString(t *testing.T) {
 // its own budget: a summary starts only after the drain has finished, so
 // sharing one deadline would starve it.
 func TestMemoryTimeoutsAreSane(t *testing.T) {
-	if memoryDrainTimeout <= 5*time.Second {
-		t.Errorf("memoryDrainTimeout = %v; the old 5s budget abandoned the session tail", memoryDrainTimeout)
+	if MemoryDrainTimeout <= 5*time.Second {
+		t.Errorf("MemoryDrainTimeout = %v; the old 5s budget abandoned the session tail", MemoryDrainTimeout)
 	}
-	if sessionSummaryTimeout <= 0 {
-		t.Errorf("sessionSummaryTimeout = %v; must be a positive bound", sessionSummaryTimeout)
+	if SessionSummaryTimeout <= 0 {
+		t.Errorf("SessionSummaryTimeout = %v; must be a positive bound", SessionSummaryTimeout)
 	}
 }
 

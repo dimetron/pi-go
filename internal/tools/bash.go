@@ -74,6 +74,9 @@ type BashOutput struct {
 	IdleTimeout string `json:"idle_timeout,omitempty"`
 	// Note explains a non-obvious outcome in terms the model can act on.
 	Note string `json:"note,omitempty"`
+	// FullOutputPath is a file holding the whole stdout when it outgrew the
+	// buffer and the start of it was dropped (secret-redacted, size-capped).
+	FullOutputPath string `json:"full_output_path,omitempty"`
 }
 
 // BashStatus is the result of inspecting or stopping a backgrounded command.
@@ -178,6 +181,7 @@ func bashHandler(sb *Sandbox, sup *BashSupervisor, ctx agent.Context, input Bash
 		command:     input.Command,
 		timeout:     clampDuration(input.Timeout, defaultBashTimeout, 0, maxBashTimeout),
 		idleTimeout: clampDuration(input.IdleTimeout, 0, 0, maxBashTimeout),
+		spill:       resolveSpillTarget(ctx),
 	})
 	if err != nil {
 		span.RecordError(err)

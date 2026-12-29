@@ -508,7 +508,7 @@ func buildRunner(cfg Config, instruction string, sessionSvc session.Service) (*r
 		InstructionProvider:  safeInstructionProvider(instruction, cfg.Logger),
 		Tools:                cfg.Tools,
 		Toolsets:             dedupeToolsets(cfg.Tools, cfg.Toolsets),
-		BeforeToolCallbacks:  cfg.BeforeToolCallbacks,
+		BeforeToolCallbacks:  withMalformedArgsGuard(cfg.BeforeToolCallbacks),
 		AfterToolCallbacks:   cfg.AfterToolCallbacks,
 		BeforeModelCallbacks: cfg.BeforeModelCallbacks,
 		AfterModelCallbacks:  cfg.AfterModelCallbacks,
@@ -832,12 +832,24 @@ func (a *Agent) Run(ctx context.Context, sessionID string, userMessage string) i
 	if err := a.repairDanglingCalls(ctx, sessionID); err != nil {
 		return failedRun(err)
 	}
-	msg := genai.NewContentFromText(userMessage, genai.RoleUser)
-	return a.runner.Run(ctx, DefaultUserID, sessionID, msg, adkagent.RunConfig{})
+	return withEmptyTurnRetry(ctx, userMessage, func(text string) iter.Seq2[*session.Event, error] {
+		return a.runner.Run(ctx, DefaultUserID, sessionID, genai.NewContentFromText(text, genai.RoleUser), adkagent.RunConfig{})
+	})
 }
 
 // RunStreaming sends a user message with SSE streaming enabled.
 func (a *Agent) RunStreaming(ctx context.Context, sessionID string, userMessage string) iter.Seq2[*session.Event, error] {
+	return withEmptyTurnRetry(ctx, userMessage, func(text string) iter.Seq2[*session.Event, error] {
+		return a.RunWith(ctx, sessionID, text, adkagent.RunConfig{
+			StreamingMode: adkagent.StreamingModeSSE,
+		})
+	})
+}
+
+// RunWith sends a user message with the caller's RunConfig. The run session
+// (internal/run) uses it to give each ADK run its own model-call limit; the
+// pre-turn hook and dangling-call repair apply as for Run.
+func (a *Agent) RunWith(ctx context.Context, sessionID string, userMessage string, rc adkagent.RunConfig) iter.Seq2[*session.Event, error] {
 	if err := a.runPreTurn(ctx, sessionID); err != nil {
 		return failedRun(err)
 	}
@@ -845,9 +857,7 @@ func (a *Agent) RunStreaming(ctx context.Context, sessionID string, userMessage 
 		return failedRun(err)
 	}
 	msg := genai.NewContentFromText(userMessage, genai.RoleUser)
-	return a.runner.Run(ctx, DefaultUserID, sessionID, msg, adkagent.RunConfig{
-		StreamingMode: adkagent.StreamingModeSSE,
-	})
+	return a.runner.Run(ctx, DefaultUserID, sessionID, msg, rc)
 }
 
 // failedRun returns a single-error sequence, so a pre-turn failure surfaces

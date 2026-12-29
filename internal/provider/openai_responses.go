@@ -748,10 +748,7 @@ func buildResponsesFinalParts(s *responsesStreamState) []*genai.Part {
 	slices.Sort(indices)
 	for _, idx := range indices {
 		tc := s.toolCalls[idx]
-		var args map[string]any
-		if tc.arguments != "" {
-			_ = json.Unmarshal([]byte(tc.arguments), &args)
-		}
+		args := parseToolArgs(tc.name, tc.arguments)
 		if tc.name != "" || tc.id != "" {
 			p := newFunctionCallPart(tc.name, args)
 			p.FunctionCall.ID = tc.id
@@ -836,10 +833,7 @@ func parseResponsesOutput(items []responses.ResponseOutputItemUnion) ([]*genai.P
 			}
 
 		case responses.ResponseFunctionToolCall:
-			var args map[string]any
-			if variant.Arguments != "" {
-				_ = json.Unmarshal([]byte(variant.Arguments), &args)
-			}
+			args := parseToolArgs(variant.Name, variant.Arguments)
 			p := newFunctionCallPart(variant.Name, args)
 			p.FunctionCall.ID = variant.CallID
 			parts = append(parts, p)

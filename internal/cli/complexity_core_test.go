@@ -14,17 +14,14 @@ import (
 	"testing"
 
 	"google.golang.org/adk/v2/session"
-	adktool "google.golang.org/adk/v2/tool"
 	"google.golang.org/genai"
 
 	"github.com/dimetron/pi-go/internal/agent"
 	"github.com/dimetron/pi-go/internal/config"
-	"github.com/dimetron/pi-go/internal/lsp"
 	"github.com/dimetron/pi-go/internal/memory"
 	"github.com/dimetron/pi-go/internal/provider"
 	pisession "github.com/dimetron/pi-go/internal/session"
 	"github.com/dimetron/pi-go/internal/testenv"
-	"github.com/dimetron/pi-go/internal/tools"
 )
 
 // clearBaseURLEnv unsets every base-URL variable config.BaseURLs consults, so a
@@ -294,16 +291,6 @@ func TestApplyRuntimeOllamaEndpoint(t *testing.T) {
 
 // --- cli.go: runNonInteractive helpers ------------------------------------
 
-func TestAppendNonInteractiveMemoryTools(t *testing.T) {
-	t.Parallel()
-
-	base := make([]adktool.Tool, 3)
-	got := appendNonInteractiveMemoryTools(base, nil)
-	if len(got) != len(base) {
-		t.Errorf("nil store changed the tool count: %d, want %d", len(got), len(base))
-	}
-}
-
 func TestBuildNonInteractiveInstruction(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -365,27 +352,6 @@ func TestBuildNonInteractiveInstruction(t *testing.T) {
 			t.Errorf("instruction does not end with the palace block:\n%q", got[max(0, len(got)-120):])
 		}
 	})
-}
-
-func TestAppendNonInteractiveLSPTools(t *testing.T) {
-	t.Parallel()
-
-	mgr := lsp.NewManager(nil)
-	t.Cleanup(mgr.Shutdown)
-
-	base := make([]adktool.Tool, 2)
-	got, err := appendNonInteractiveLSPTools(base, mgr, nil)
-	if err != nil {
-		t.Fatalf("appendNonInteractiveLSPTools: %v", err)
-	}
-	if len(got) < len(base) {
-		t.Errorf("tool count shrank: %d, want at least %d", len(got), len(base))
-	}
-	// With no language server installed the slice must come back untouched;
-	// with one installed it only ever grows.
-	if !mgr.AnyAvailable() && len(got) != len(base) {
-		t.Errorf("no server available but tool count changed: %d, want %d", len(got), len(base))
-	}
 }
 
 func TestOpenSessionService(t *testing.T) {
@@ -797,13 +763,13 @@ func TestEncodeEventPartsThinkingAndDedup(t *testing.T) {
 
 // --- interactive.go: deferredInit helpers ---------------------------------
 
-func TestDeferredInitCoreTools(t *testing.T) {
+func TestDeferredInitResources(t *testing.T) {
 	root := t.TempDir()
 	var res initResources
 
-	coreTools, err := deferredInitCoreTools(root, "", &res)
+	coreOpts, err := deferredInitResources(root, "", &res)
 	if err != nil {
-		t.Fatalf("deferredInitCoreTools: %v", err)
+		t.Fatalf("deferredInitResources: %v", err)
 	}
 	t.Cleanup(func() {
 		if res.bashSup != nil {
@@ -814,8 +780,8 @@ func TestDeferredInitCoreTools(t *testing.T) {
 		}
 	})
 
-	if len(coreTools) == 0 {
-		t.Error("no core tools returned")
+	if len(coreOpts) == 0 {
+		t.Error("no core options returned; the goal tool must be carried")
 	}
 	// Both must be recorded on res, otherwise a later init failure leaks them.
 	if res.sandbox == nil {
@@ -877,16 +843,12 @@ func TestRunDeferredInitPhase2(t *testing.T) {
 	}
 }
 
-func TestAppendDeferredMemoryTools(t *testing.T) {
+func TestNewDeferredMemory(t *testing.T) {
 	t.Run("memory off returns nil store and recorder", func(t *testing.T) {
 		resetGlobalFlags(t)
 		flagMemoryOff = true
 
-		base := make([]adktool.Tool, 2)
-		got, store, rec := appendDeferredMemoryTools(config.Config{}, t.TempDir(), base)
-		if len(got) != len(base) {
-			t.Errorf("tool count = %d, want %d", len(got), len(base))
-		}
+		store, rec := newDeferredMemory(config.Config{}, t.TempDir())
 		if store != nil || rec != nil {
 			t.Errorf("store = %v, recorder = %v, want both nil", store, rec)
 		}
@@ -896,16 +858,12 @@ func TestAppendDeferredMemoryTools(t *testing.T) {
 		resetGlobalFlags(t)
 		flagMemoryOff = false
 
-		base := make([]adktool.Tool, 2)
-		got, store, rec := appendDeferredMemoryTools(config.Config{}, t.TempDir(), base)
+		store, rec := newDeferredMemory(config.Config{}, t.TempDir())
 		if store == nil {
 			t.Fatal("store is nil, want a lazy store")
 		}
 		if rec == nil {
 			t.Fatal("recorder is nil")
-		}
-		if len(got) <= len(base) {
-			t.Errorf("tool count = %d, want the memory tools appended to %d", len(got), len(base))
 		}
 	})
 }
@@ -931,55 +889,6 @@ func TestBuildDeferredInstructionParts(t *testing.T) {
 			t.Errorf("String() = %q, want %q", got.String(), "be terse")
 		}
 	})
-}
-
-func TestBuildDeferredCallbacks(t *testing.T) {
-	resetGlobalFlags(t)
-
-	sandbox, err := tools.NewSandbox(t.TempDir(), "")
-	if err != nil {
-		t.Fatalf("NewSandbox: %v", err)
-	}
-	t.Cleanup(func() { _ = sandbox.Close() })
-
-	mgr := lsp.NewManager(nil)
-	t.Cleanup(mgr.Shutdown)
-
-	base := buildDeferredCallbacks(config.Config{}, "anthropic", sandbox, nil, nil)
-	if base.deduper == nil {
-		t.Error("deduper is nil")
-	}
-	if base.compactMetrics == nil {
-		t.Error("compactMetrics is nil")
-	}
-	if len(base.beforeModel) == 0 {
-		t.Error("no before-model callbacks; the read-image callback is always added")
-	}
-	// The chain is composed into exactly ONE callback. ADK's
-	// Flow.invokeAfterToolCallbacks returns at the first callback that yields a
-	// non-nil result, so handing it a slice would run only the first entry and
-	// silently skip dedup, the compactor and memory recording. The count is the
-	// invariant, not an incidental shape: more than one entry reintroduces that
-	// bug, and zero means the chain was dropped entirely.
-	if len(base.afterTool) != 1 {
-		t.Errorf("after-tool callbacks = %d, want 1 composed callback; ADK would stop "+
-			"at the first and skip the rest", len(base.afterTool))
-	}
-
-	// Adding LSP or a memory recorder must still yield a single composed
-	// callback, since they are folded into the same chain.
-	withLSP := buildDeferredCallbacks(config.Config{}, "anthropic", sandbox, mgr, nil)
-	if len(withLSP.afterTool) != 1 {
-		t.Errorf("after-tool callbacks with an LSP manager = %d, want 1 composed callback",
-			len(withLSP.afterTool))
-	}
-
-	rec := newDeferredMemoryRecorder(config.Config{}, t.TempDir())
-	withMem := buildDeferredCallbacks(config.Config{}, "anthropic", sandbox, nil, rec)
-	if len(withMem.afterTool) != 1 {
-		t.Errorf("after-tool callbacks with a memory recorder = %d, want 1 composed callback",
-			len(withMem.afterTool))
-	}
 }
 
 func TestResolveDeferredSessionResumed(t *testing.T) {

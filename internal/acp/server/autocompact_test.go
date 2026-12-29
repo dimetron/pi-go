@@ -88,7 +88,7 @@ func TestInstallAutoCompact(t *testing.T) {
 			installAutoCompact(
 				context.Background(),
 				RuntimeConfig{SessionService: tt.sessionSvc},
-				tt.cfg, ag, nil, newTracker(t, tt.window),
+				tt.cfg, ag, nil, newTracker(t, tt.window), nil,
 			)
 			if got := ag.HasPreTurnHook(); got != tt.wantInstall {
 				t.Errorf("HasPreTurnHook() = %v, want %v", got, tt.wantInstall)
