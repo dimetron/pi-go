@@ -105,10 +105,7 @@ func openPalaceDB(dbPath string) (*palace.Palace, error) {
 	if dbPath == "" {
 		dbPath = filepath.Join(".pi-go", "palace.db")
 	}
-	return palace.New(
-		palace.WithDBPath(dbPath),
-		palace.WithModelPath(defaultPalaceModelPath()),
-	)
+	return palace.New(palaceOptions(dbPath)...)
 }
 
 func runMemoryKGQuery(entity, dbPath, asOf, direction string) error {

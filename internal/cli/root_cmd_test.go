@@ -179,16 +179,12 @@ func TestGitHelpersSkippableWithoutGit(t *testing.T) {
 	_ = countUntrackedLines(context.Background(), tmp)
 }
 
-func TestPalaceConfigFromCLI_Defaults(t *testing.T) {
+func TestPalaceDBPath_Defaults(t *testing.T) {
 	tmp := t.TempDir()
 	testenv.SetHome(t, tmp)
 
-	cfg := palaceConfigFromCLI(&config.Config{})
-	if cfg.DBPath == "" {
-		t.Error("DBPath should be non-empty from HOME fallback")
-	}
-	if cfg.ModelPath == "" {
-		t.Error("ModelPath should be non-empty from HOME fallback")
+	if got, want := palaceDBPath(&config.Config{}), filepath.Join(tmp, ".pi-go", "palace.db"); got != want {
+		t.Errorf("palaceDBPath() = %q, want %q", got, want)
 	}
 }
 

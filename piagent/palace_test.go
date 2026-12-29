@@ -18,7 +18,7 @@ import (
 // daemon.
 func newPalaceAt(t *testing.T, dbPath string) {
 	t.Helper()
-	p, err := palace.New(palace.WithDBPath(dbPath), palace.WithLocalEmbedder())
+	p, err := palace.New(palace.WithDBPath(dbPath), palace.WithKeywordOnly())
 	if err != nil {
 		t.Fatalf("palace.New: %v", err)
 	}
@@ -40,7 +40,7 @@ func palaceCfg(dbPath string) config.Config {
 
 func TestSetupPalaceEmptyPalaceRegistersNoTools(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "empty.db")
-	p, err := palace.New(palace.WithDBPath(dbPath), palace.WithLocalEmbedder())
+	p, err := palace.New(palace.WithDBPath(dbPath), palace.WithKeywordOnly())
 	if err != nil {
 		t.Fatalf("palace.New: %v", err)
 	}

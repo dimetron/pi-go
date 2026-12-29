@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
 )
 
 // Palace is the top-level facade that ties all palace components together.
@@ -47,55 +46,32 @@ func New(opts ...Option) (*Palace, error) {
 	return p, nil
 }
 
-// openEmbedder resolves the configured embedding backend.
-//
-// Ollama is tried first when enabled, then the in-process model. Both are
-// optional: a palace with no embedder still serves FTS5 keyword search, which is
-// why every failure here is a warning rather than an error. Callers that cannot
-// work without embeddings — mining — must check availability themselves and say
-// something useful; see EmbedderAvailability.
+// openEmbedder connects to the configured embedding backend, or returns nil. A
+// palace with no embedder still serves FTS5 keyword search, which is why a
+// failure here is a warning rather than an error. Callers that need to know —
+// mining — must check EmbedderAvailability themselves.
 func openEmbedder(cfg PalaceConfig) Embedder {
-	if cfg.UseOllama {
-		e, err := NewOllamaEmbedder(cfg.OllamaURL, cfg.OllamaModel)
-		if err == nil {
-			return e
-		}
-		slog.Warn("palace: ollama embedder unavailable, falling back to in-process model",
-			"error", err, "url", cfg.OllamaURL, "model", cfg.OllamaModel)
-	}
-
-	if cfg.ModelPath == "" {
+	if !cfg.UseOllama {
 		return nil
 	}
-	if _, err := os.Stat(cfg.ModelPath); err != nil {
-		return nil
-	}
-	e, err := NewEmbedder(cfg.ModelPath)
+	e, err := NewOllamaEmbedder(cfg.OllamaURL, cfg.OllamaModel)
 	if err != nil {
-		slog.Warn("palace: failed to load embedder, continuing without", "error", err)
+		slog.Warn("palace: ollama embedder unavailable, using keyword search only",
+			"error", err, "url", cfg.OllamaURL, "model", cfg.OllamaModel)
 		return nil
 	}
 	return e
 }
 
 // EmbedderAvailability reports whether the configured embedding backend can be
-// reached, and why not when it cannot. It performs the same checks New would,
-// without building a palace, so commands that require embeddings can fail early
-// with an actionable message.
+// reached, and why not when it cannot, so commands that want embeddings can
+// fail early with an actionable message. Keyword-only mode needs no backend.
 func EmbedderAvailability(cfg PalaceConfig) error {
 	if !cfg.UseOllama {
-		if cfg.ModelPath == "" {
-			return fmt.Errorf("no embedding model configured")
-		}
-		if _, err := os.Stat(cfg.ModelPath); err != nil {
-			return fmt.Errorf("embedding model not found at %s", cfg.ModelPath)
-		}
 		return nil
 	}
-	if _, err := NewOllamaEmbedder(cfg.OllamaURL, cfg.OllamaModel); err != nil {
-		return err
-	}
-	return nil
+	_, err := NewOllamaEmbedder(cfg.OllamaURL, cfg.OllamaModel)
+	return err
 }
 
 // NewWithStore creates a Palace using the provided store and optional embedder.

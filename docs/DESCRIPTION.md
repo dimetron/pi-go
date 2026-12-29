@@ -299,7 +299,7 @@ Explicit Tools:
 
 **Location:** `internal/palace/`
 
-**4-layer contextual memory** (SQLite + AI embeddings):
+**4-layer contextual memory** (SQLite, optional embeddings through Ollama):
 
 ```
 Layer L0: Identity
@@ -312,19 +312,18 @@ Layer L2: On-Demand Recall
   → Context-filtered drawer chunks
 
 Layer L3: Search
-  → Semantic (embedding) or keyword (FTS5) search
+  → Keyword (FTS5/BM25) search, plus semantic search with Ollama
 ```
 
 **Components:**
 - **SQLite Store:** `palace.db` with FTS5 virtual tables
-- **Embedder:** `KnightsAnalytics_all-MiniLM-L6-v2` (local model)
+- **Embedder:** Ollama, `embeddinggemma` by default; optional
 - **Knowledge Graph:** Triples (subject, predicate, object) with temporal edges
 - **Miners:** Convo-miner (conversation patterns), Project-miner (codebase patterns)
 - **Observation Bridge:** Auto-file observations as palace drawers
 
 **CLI Commands:**
 ```bash
-pi memory model download   # Download embedding model
 pi memory init [dir]       # Create palace.db + config
 pi memory mine <dir>       # Ingest source files as drawers
 pi memory mine --convos    # Mine conversation JSONL

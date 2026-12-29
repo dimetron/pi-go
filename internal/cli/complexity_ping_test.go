@@ -1388,8 +1388,8 @@ func TestPrintMineFileList(t *testing.T) {
 
 func TestMinePalaceConfig(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
-	cfg := minePalaceConfig("/tmp/db.sqlite", "/tmp/model")
-	if cfg.DBPath != "/tmp/db.sqlite" || cfg.ModelPath != "/tmp/model" {
+	cfg := minePalaceConfig("/tmp/db.sqlite")
+	if cfg.DBPath != "/tmp/db.sqlite" {
 		t.Errorf("paths not carried through: %+v", cfg)
 	}
 	// With no user config on disk the palace defaults have to survive intact.
@@ -1402,7 +1402,7 @@ func TestMinePalaceConfig(t *testing.T) {
 func TestPrintMineBanner(t *testing.T) {
 	t.Run("ollama embedder names the daemon", func(t *testing.T) {
 		cfg := palace.PalaceConfig{UseOllama: true, OllamaModel: "embed-m", OllamaURL: "http://d:1"}
-		out := captureStdout(t, func() { printMineBanner(cfg, "/db", "/model", "wing-x") })
+		out := captureStdout(t, func() { printMineBanner(cfg, "/db", "wing-x") })
 		for _, want := range []string{"Palace DB: /db", "ollama embed-m (http://d:1)", "Wing:      wing-x"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("expected %q in:\n%s", want, out)
@@ -1410,57 +1410,42 @@ func TestPrintMineBanner(t *testing.T) {
 		}
 	})
 
-	t.Run("local embedder names the model path", func(t *testing.T) {
+	t.Run("keyword-only says so", func(t *testing.T) {
 		out := captureStdout(t, func() {
-			printMineBanner(palace.PalaceConfig{UseOllama: false}, "/db", "/model", "wing-x")
+			printMineBanner(palace.PalaceConfig{UseOllama: false}, "/db", "wing-x")
 		})
-		if !strings.Contains(out, "in-process /model") {
-			t.Errorf("expected the in-process line, got:\n%s", out)
+		if !strings.Contains(out, "keyword search only") {
+			t.Errorf("expected the keyword-only line, got:\n%s", out)
 		}
 	})
 }
 
 func TestMinePalaceOptions(t *testing.T) {
 	t.Parallel()
-	// Both variants add exactly one embedder option to the two path options.
-	if got := len(minePalaceOptions(palace.PalaceConfig{UseOllama: true}, "/db", "/model")); got != 3 {
-		t.Errorf("ollama options = %d, want 3", got)
+	// Both variants add exactly one embedder option to the path option.
+	if got := len(minePalaceOptions(palace.PalaceConfig{UseOllama: true}, "/db")); got != 2 {
+		t.Errorf("ollama options = %d, want 2", got)
 	}
-	if got := len(minePalaceOptions(palace.PalaceConfig{UseOllama: false}, "/db", "/model")); got != 3 {
-		t.Errorf("local options = %d, want 3", got)
+	if got := len(minePalaceOptions(palace.PalaceConfig{UseOllama: false}, "/db")); got != 2 {
+		t.Errorf("keyword-only options = %d, want 2", got)
 	}
 
 	// The options have to actually configure the embedder they name.
 	ollamaCfg := palace.DefaultConfig()
 	for _, opt := range minePalaceOptions(palace.PalaceConfig{
 		UseOllama: true, OllamaURL: "http://d:1", OllamaModel: "embed-m",
-	}, "/db", "/model") {
+	}, "/db") {
 		opt(&ollamaCfg)
 	}
 	if !ollamaCfg.UseOllama || ollamaCfg.OllamaURL != "http://d:1" || ollamaCfg.OllamaModel != "embed-m" {
 		t.Errorf("ollama options did not apply: %+v", ollamaCfg)
 	}
 
-	localCfg := palace.DefaultConfig()
-	for _, opt := range minePalaceOptions(palace.PalaceConfig{UseOllama: false}, "/db", "/model") {
-		opt(&localCfg)
+	keywordCfg := palace.DefaultConfig()
+	for _, opt := range minePalaceOptions(palace.PalaceConfig{UseOllama: false}, "/db") {
+		opt(&keywordCfg)
 	}
-	if localCfg.UseOllama {
-		t.Error("local options must turn the ollama embedder off")
-	}
-}
-
-// The auto-init step has to fail loudly when it cannot create the directories
-// it needs — a silent failure here leaves the run indexing into nothing.
-func TestEnsureMineModelDirectoryFailure(t *testing.T) {
-	dir := t.TempDir()
-	blocker := filepath.Join(dir, "blocker")
-	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	err := ensureMineModel(filepath.Join(blocker, "sub", "palace.db"), filepath.Join(dir, "model", "m.onnx"))
-	if err == nil || !strings.Contains(err.Error(), "creating palace directory") {
-		t.Fatalf("err = %v, want a palace-directory failure", err)
+	if keywordCfg.UseOllama {
+		t.Error("keyword-only options must turn the ollama embedder off")
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"google.golang.org/adk/v2/agent"
@@ -19,7 +18,7 @@ func (p *Palace) kgEmbedModel() string {
 	if _, ok := p.embedder.(*ollamaEmbedder); ok {
 		return "ollama/" + p.config.OllamaModel
 	}
-	return "local/" + filepath.Base(p.config.ModelPath)
+	return embedderName(p.embedder)
 }
 
 // --- palace-kg-recall ---

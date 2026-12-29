@@ -194,10 +194,14 @@ func TestBuildDrawers(t *testing.T) {
 	if drawers[1].Embedding != nil {
 		t.Error("second drawer should have no embedding")
 	}
+	if got, want := drawers[0].ContentHash, HashContent("alpha"); got != want {
+		t.Errorf("embedded drawer hash = %q, want %q", got, want)
+	}
+	// Marked, so a later run retries the embedding instead of skipping it.
+	if got, want := drawers[1].ContentHash, unembeddedHash("beta"); got != want {
+		t.Errorf("unembedded drawer hash = %q, want %q", got, want)
+	}
 	for i, d := range drawers {
-		if d.ContentHash != HashContent(chunks[i].content) {
-			t.Errorf("drawer %d content hash does not match its content", i)
-		}
 		if d.SourceFile != "a.go" || d.AddedBy != "miner:project" {
 			t.Errorf("drawer %d = %+v, unexpected provenance", i, d)
 		}
@@ -230,16 +234,5 @@ func TestBuildDrawersWithoutEmbeddings(t *testing.T) {
 	}
 	if drawers[0].Embedding != nil {
 		t.Error("expected no embedding when none were computed")
-	}
-}
-
-func TestEmbedWorkers(t *testing.T) {
-	t.Parallel()
-	if got := embedWorkers(""); got != 1 {
-		t.Errorf("embedWorkers(\"\") = %d, want 1 — no model means no extra workers", got)
-	}
-	got := embedWorkers("/some/model/path")
-	if got < 1 || got > maxEmbedSessions {
-		t.Errorf("embedWorkers() = %d, outside [1, %d]", got, maxEmbedSessions)
 	}
 }

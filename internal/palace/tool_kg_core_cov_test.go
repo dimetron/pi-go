@@ -73,10 +73,9 @@ func TestToolKGCov_Recall(t *testing.T) {
 		t.Errorf("fell back to text on a real embedder failure: %s", out.Content)
 	}
 	// An embedding model is named by backend, so vectors never mix.
-	p.embedder = nil
-	p.config.ModelPath = "/models/minilm"
-	if got := p.kgEmbedModel(); got != "local/minilm" {
-		t.Errorf("local model name = %q", got)
+	p.embedder = failingEmbedder{}
+	if got := p.kgEmbedModel(); got != "custom" {
+		t.Errorf("custom model name = %q", got)
 	}
 	p.embedder = &ollamaEmbedder{}
 	p.config.OllamaModel = "nomic"

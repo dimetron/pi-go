@@ -14,7 +14,7 @@ func newTestPalace(t *testing.T) *palace.Palace {
 	t.Helper()
 	p, err := palace.New(
 		palace.WithDBPath(filepath.Join(t.TempDir(), "palace.db")),
-		palace.WithLocalEmbedder(),
+		palace.WithKeywordOnly(),
 	)
 	if err != nil {
 		t.Fatalf("palace.New: %v", err)

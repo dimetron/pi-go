@@ -39,10 +39,7 @@ func runMemoryStatus(dbPath string) error {
 		return nil
 	}
 
-	p, err := palace.New(
-		palace.WithDBPath(dbPath),
-		palace.WithModelPath(defaultPalaceModelPath()),
-	)
+	p, err := palace.New(palaceOptions(dbPath)...)
 	if err != nil {
 		return fmt.Errorf("opening palace: %w", err)
 	}
@@ -61,9 +58,9 @@ func runMemoryStatus(dbPath string) error {
 	fmt.Printf("Rooms:    %d\n", status.RoomCount)
 
 	if status.ModelLoaded {
-		fmt.Println("Model:    loaded")
+		fmt.Println("Search:   semantic + keyword")
 	} else {
-		fmt.Println("Model:    not loaded")
+		fmt.Println("Search:   keyword only (ollama embedder unavailable)")
 	}
 
 	if status.KG != nil {

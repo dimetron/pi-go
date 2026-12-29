@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/dimetron/pi-go/internal/palace"
+	"github.com/dimetron/pi-go/internal/testenv"
 )
 
 func TestMemoryCmd_SubcommandsRegistered(t *testing.T) {
@@ -16,7 +19,7 @@ func TestMemoryCmd_SubcommandsRegistered(t *testing.T) {
 		subcommands[sub.Name()] = true
 	}
 
-	for _, name := range []string{"model", "init", "status", "mine", "search", "kg", "wake-up", "recent", "clear"} {
+	for _, name := range []string{"init", "status", "mine", "search", "kg", "wake-up", "recent", "clear"} {
 		if !subcommands[name] {
 			t.Errorf("missing subcommand %q", name)
 		}
@@ -63,29 +66,6 @@ func TestMemoryClear_Canceled(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("database was removed after cancellation: %v", err)
-	}
-}
-
-func TestMemoryModelCmd_SubcommandsRegistered(t *testing.T) {
-	cmd := newMemoryModelCmd()
-
-	subcommands := make(map[string]bool)
-	for _, sub := range cmd.Commands() {
-		subcommands[sub.Name()] = true
-	}
-
-	for _, name := range []string{"download", "status"} {
-		if !subcommands[name] {
-			t.Errorf("missing subcommand %q", name)
-		}
-	}
-}
-
-func TestMemoryModelStatus_NoModel(t *testing.T) {
-	// Point to a nonexistent path so it reports "not downloaded".
-	err := runMemoryModelStatus(t.TempDir())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
@@ -222,4 +202,26 @@ func TestNewMemoryStatusCmd_RunE(t *testing.T) {
 	_ = captureStdout(t, func() {
 		_ = cmd.Execute()
 	})
+}
+
+// Every subcommand opens the palace with the user's embedder settings, so
+// keyword_only keeps all of them away from Ollama.
+func TestPalaceOptions_HonorsKeywordOnly(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	if err := os.MkdirAll(filepath.Join(home, ".pi-go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".pi-go", "config.json"),
+		[]byte(`{"palace":{"keyword_only":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := palace.DefaultConfig()
+	for _, opt := range palaceOptions("/db") {
+		opt(&cfg)
+	}
+	if cfg.UseOllama || cfg.DBPath != "/db" {
+		t.Errorf("UseOllama = %v, DBPath = %q; want false, /db", cfg.UseOllama, cfg.DBPath)
+	}
 }

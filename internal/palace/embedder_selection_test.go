@@ -75,71 +75,11 @@ func TestWithOllamaEmbedder(t *testing.T) {
 	}
 }
 
-func TestBatchSizeFor(t *testing.T) {
-	// Ollama batches server-side and takes a much larger batch than the local
-	// pipeline, which is bounded by graph compilation.
-	if got := batchSizeFor(&ollamaEmbedder{model: "test"}); got != ollamaEmbedBatchSize {
-		t.Errorf("batchSizeFor(ollama) = %d, want %d", got, ollamaEmbedBatchSize)
-	}
-	if got := batchSizeFor(&stubEmbedder{}); got != embedBatchSize {
-		t.Errorf("batchSizeFor(local) = %d, want %d", got, embedBatchSize)
-	}
-}
-
 func TestEmbedderName(t *testing.T) {
 	if got, want := embedderName(&ollamaEmbedder{model: "nomic-embed-text"}), "ollama/nomic-embed-text"; got != want {
 		t.Errorf("embedderName(ollama) = %q, want %q", got, want)
 	}
-	if got := embedderName(&stubEmbedder{}); got != backendName {
-		t.Errorf("embedderName(local) = %q, want %q", got, backendName)
-	}
-}
-
-// TestEmbedderPool_OllamaIsSharedNotCloned is the guard for a correctness bug,
-// not a performance one: building extra *local* embedders alongside an Ollama
-// one mixes 768- and 384-dimension vectors into a single wing, where cosine
-// similarity silently returns 0 for every mismatched pair.
-func TestEmbedderPool_OllamaIsSharedNotCloned(t *testing.T) {
-	shared := &ollamaEmbedder{model: "test"}
-	p := &Palace{embedder: shared}
-
-	embs, cleanup := embedderPool(p, 8)
-	defer cleanup()
-
-	if len(embs) != 1 {
-		t.Fatalf("embedderPool returned %d embedders for Ollama, want 1 shared instance", len(embs))
-	}
-	if embs[0] != Embedder(shared) {
-		t.Error("embedderPool did not reuse the palace's own Ollama embedder")
-	}
-}
-
-func TestEmbedderPool_OllamaCleanupDoesNotCloseTheSharedEmbedder(t *testing.T) {
-	// Worker 0 always reuses the palace's embedder, whose lifetime the palace
-	// owns — closing it here would break the palace after a mine run.
-	shared := &ollamaEmbedder{model: "test"}
-	p := &Palace{embedder: shared}
-
-	_, cleanup := embedderPool(p, 4)
-	cleanup() // must be a no-op, and must not panic
-}
-
-func TestEmbedderPool_SingleWorkerReusesPalaceEmbedder(t *testing.T) {
-	local := &stubEmbedder{}
-	p := &Palace{embedder: local, config: PalaceConfig{ModelPath: t.TempDir()}}
-
-	embs, cleanup := embedderPool(p, 1)
-	defer cleanup()
-
-	if len(embs) != 1 {
-		t.Fatalf("embedderPool(workers=1) returned %d embedders, want 1", len(embs))
-	}
-	if embs[0] != Embedder(local) {
-		t.Error("the single-worker case must reuse the palace's embedder rather than allocating")
-	}
-
-	cleanup()
-	if local.closed {
-		t.Error("cleanup closed the palace's own embedder")
+	if got := embedderName(&stubEmbedder{}); got != "custom" {
+		t.Errorf("embedderName(stub) = %q, want custom", got)
 	}
 }
