@@ -6,9 +6,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"os/exec"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,16 +29,19 @@ import (
 	"github.com/dimetron/pi-go/internal/procs"
 )
 
-// HookConfig defines a shell command hook that runs before or after tool calls.
+// HookConfig defines a shell command hook that runs around tool calls or at the
+// end of a turn.
 type HookConfig struct {
-	// Event is "before_tool" or "after_tool".
+	// Event is "before_tool", "after_tool", "turn_end", "turn_complete" or
+	// "user_input_required".
 	Event string `json:"event"`
 	// Command is the shell command to execute.
 	Command string `json:"command"`
 	// Tools optionally restricts this hook to specific tool names.
-	// If empty, the hook fires for all tools.
+	// If empty, the hook fires for all tools. A turn_end hook runs only when the
+	// turn used one of them.
 	Tools []string `json:"tools,omitempty"`
-	// Timeout in seconds for hook execution. Default: 10.
+	// Timeout in seconds for hook execution. Default: 10, or 120 for turn_end.
 	Timeout int `json:"timeout,omitempty"`
 }
 
@@ -50,6 +56,9 @@ func (h HookConfig) matchesTool(name string) bool {
 func (h HookConfig) timeout() time.Duration {
 	if h.Timeout > 0 {
 		return time.Duration(h.Timeout) * time.Second
+	}
+	if h.Event == EventTurnEnd {
+		return 2 * time.Minute
 	}
 	return 10 * time.Second
 }
@@ -465,6 +474,60 @@ func genAIProviderAttr(providerName string) attribute.KeyValue {
 	default:
 		return semconv.GenAIProviderNameKey.String(providerName)
 	}
+}
+
+// EventTurnEnd is the hook event that checks a finished answer.
+const EventTurnEnd = "turn_end"
+
+// maxHookOutput is how much of a failed turn_end hook's output the model gets.
+const maxHookOutput = 4000
+
+// UsedBy reports whether a turn that called the given tools triggers the hook.
+func (h HookConfig) UsedBy(tools map[string]map[string]any) bool {
+	if len(h.Tools) == 0 {
+		return true
+	}
+	for name := range tools {
+		if h.matchesTool(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// RunTurnEndHook runs a turn_end hook in the current directory. ok is false when
+// the command exited with a non-zero status, and output is then the end of what
+// it printed. err means the hook gave no verdict: it timed out, was canceled or
+// did not start.
+func RunTurnEndHook(ctx context.Context, hook HookConfig, data map[string]any) (output string, ok bool, err error) {
+	hookCtx, cancel := context.WithTimeout(ctx, hook.timeout())
+	defer cancel()
+
+	in, err := json.Marshal(map[string]any{"event": EventTurnEnd, "data": data})
+	if err != nil {
+		return "", false, fmt.Errorf("marshaling hook input: %w", err)
+	}
+	cmd := procs.CommandContext(hookCtx, "sh", "-c", hook.Command)
+	cmd.Stdin = bytes.NewReader(in)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+
+	runErr := cmd.Run()
+	if hookCtx.Err() != nil {
+		return "", false, fmt.Errorf("command %q: %w", hook.Command, hookCtx.Err())
+	}
+	var exit *exec.ExitError
+	switch {
+	case runErr == nil:
+		return "", true, nil
+	case !errors.As(runErr, &exit):
+		return "", false, fmt.Errorf("command %q: %w", hook.Command, runErr)
+	}
+	b := bytes.TrimSpace(out.Bytes())
+	if len(b) > maxHookOutput {
+		b = append([]byte("[...]\n"), b[len(b)-maxHookOutput:]...)
+	}
+	return strings.ToValidUTF8(string(b), ""), false, nil
 }
 
 // RunLifecycleHook executes a lifecycle hook's shell command with the event

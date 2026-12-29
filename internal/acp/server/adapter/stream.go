@@ -155,6 +155,25 @@ func (s *Stream) emitChunks(ctx context.Context, updater SessionUpdater, batch [
 	return nil
 }
 
+// OnNotice shows the user a note from the run session — a retry, a recovery,
+// a truncation, the spent step allowance — as assistant text. It is not part
+// of Final: the note is about the answer, not the answer.
+func (s *Stream) OnNotice(ctx context.Context, text string) error {
+	if text == "" {
+		return nil
+	}
+	s.mu.Lock()
+	updater := s.updater
+	s.mu.Unlock()
+	if updater == nil {
+		return nil
+	}
+	if err := updater.Update(ctx, acp.UpdateAgentMessageText("\n\n"+text+"\n")); err != nil {
+		return fmt.Errorf("stream: notice update: %w", err)
+	}
+	return nil
+}
+
 // OnBashOutput forwards live shell activity to the ACP peer without adding it
 // to the assistant's final response text.
 func (s *Stream) OnBashOutput(ctx context.Context, execID, kind, content string) error {

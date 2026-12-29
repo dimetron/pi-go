@@ -402,7 +402,7 @@ func TestRunPrintTextOutput(t *testing.T) {
 	ag, sessionID := newTestAgent(t, llm)
 
 	stdout := captureStdout(t, func() {
-		err := runPrint(context.Background(), ag, sessionID, "Say hello", nil, "")
+		err := runPrint(context.Background(), ag, sessionID, "Say hello", nil, "", nil)
 		if err != nil {
 			t.Fatalf("runPrint error: %v", err)
 		}
@@ -450,7 +450,7 @@ func TestRunPrintToolStatusToStderr(t *testing.T) {
 	sessionID, _, _ := ag.CreateSession(ctx)
 
 	stderr := captureStderr(t, func() {
-		_ = runPrint(ctx, ag, sessionID, "Read the file", nil, "")
+		_ = runPrint(ctx, ag, sessionID, "Read the file", nil, "", nil)
 	})
 
 	if !strings.Contains(stderr, "⚙ tool: read") {
@@ -492,7 +492,7 @@ func TestRunJSONTextDelta(t *testing.T) {
 	ag, sessionID := newTestAgent(t, llm)
 
 	stdout := captureStdout(t, func() {
-		err := runJSON(context.Background(), ag, sessionID, "Say hello", nil, "", "")
+		err := runJSON(context.Background(), ag, sessionID, "Say hello", nil, "", "", nil)
 		if err != nil {
 			t.Fatalf("runJSON error: %v", err)
 		}
@@ -581,7 +581,7 @@ func TestRunJSONToolCallEvents(t *testing.T) {
 	sessionID, _, _ := ag.CreateSession(ctx)
 
 	stdout := captureStdout(t, func() {
-		err := runJSON(ctx, ag, sessionID, "Read the file", nil, "", "")
+		err := runJSON(ctx, ag, sessionID, "Read the file", nil, "", "", nil)
 		if err != nil {
 			t.Fatalf("runJSON error: %v", err)
 		}
@@ -634,7 +634,7 @@ func TestRunJSONValidJSONL(t *testing.T) {
 	ag, sessionID := newTestAgent(t, llm)
 
 	stdout := captureStdout(t, func() {
-		_ = runJSON(context.Background(), ag, sessionID, "Test", nil, "", "")
+		_ = runJSON(context.Background(), ag, sessionID, "Test", nil, "", "", nil)
 	})
 
 	// Every line should be valid JSON.
@@ -1233,7 +1233,7 @@ func TestRunPrintAgentError(t *testing.T) {
 	llm := &cliErrorLLM{name: "test-print-error", err: sentinel}
 	ag, sessionID := newTestAgent(t, llm)
 
-	err := runPrint(context.Background(), ag, sessionID, "hello", nil, "")
+	err := runPrint(context.Background(), ag, sessionID, "hello", nil, "", nil)
 	if err == nil {
 		t.Fatal("expected runPrint to return an error when LLM errors and ctx is not canceled")
 	}
@@ -1247,7 +1247,7 @@ func TestRunJSONAgentError(t *testing.T) {
 	ag, sessionID := newTestAgent(t, llm)
 
 	stdout := captureStdout(t, func() {
-		err := runJSON(context.Background(), ag, sessionID, "hello", nil, "", "")
+		err := runJSON(context.Background(), ag, sessionID, "hello", nil, "", "", nil)
 		if err == nil {
 			t.Error("expected runJSON to return an error when LLM errors and ctx is not canceled")
 		}
@@ -1267,7 +1267,7 @@ func TestRunJSONThinkingDelta(t *testing.T) {
 	ag, sessionID := newTestAgent(t, llm)
 
 	stdout := captureStdout(t, func() {
-		if err := runJSON(context.Background(), ag, sessionID, "think about it", nil, "", ""); err != nil {
+		if err := runJSON(context.Background(), ag, sessionID, "think about it", nil, "", "", nil); err != nil {
 			t.Errorf("runJSON error: %v", err)
 		}
 	})

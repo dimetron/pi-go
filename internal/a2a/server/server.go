@@ -27,6 +27,7 @@ import (
 	a2apb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 	a2ataskstore "github.com/a2aproject/a2a-go/v2/a2asrv/taskstore"
+	acp "github.com/coder/acp-go-sdk"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	grpc_health_v1 "google.golang.org/grpc/health/grpc_health_v1"
@@ -368,9 +369,13 @@ func (e *piExecutor) Execute(ctx context.Context, execCtx *a2asrv.ExecutorContex
 							return
 						}
 					}
-					if !yield(a2a.NewStatusUpdateEvent(execCtx, a2a.TaskStateCompleted, nil), nil) {
-						return
+					state, note := taskStateFor(res.result.StopReason)
+					var msg *a2a.Message
+					if note != "" {
+						msg = a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart(note))
+						setTimelinePosition(msg, updater.nextPosition())
 					}
+					yield(a2a.NewStatusUpdateEvent(execCtx, state, msg), nil)
 					return
 				}
 				if !yield(ev, nil) {
@@ -386,6 +391,24 @@ func (e *piExecutor) Execute(ctx context.Context, execCtx *a2asrv.ExecutorContex
 			}
 		}
 	}
+}
+
+// taskStateFor maps how a turn stopped to the A2A task state, with the note
+// that explains a state other than completed. A reply that was cut off, a spent
+// step allowance or a refusal is not a completed task: reporting it as one would
+// hand the caller a partial answer as if it were whole.
+func taskStateFor(stop acp.StopReason) (a2a.TaskState, string) {
+	switch stop {
+	case acp.StopReasonCancelled:
+		return a2a.TaskStateCanceled, ""
+	case acp.StopReasonRefusal:
+		return a2a.TaskStateRejected, "The model refused this request."
+	case acp.StopReasonMaxTokens:
+		return a2a.TaskStateFailed, "The reply was cut off at the model's output limit."
+	case acp.StopReasonMaxTurnRequests:
+		return a2a.TaskStateFailed, "The agent stopped before finishing: its step allowance was used up or it was stuck in a loop."
+	}
+	return a2a.TaskStateCompleted, ""
 }
 
 // Cleanup publishes a finished turn's boundary.

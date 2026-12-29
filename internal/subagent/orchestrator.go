@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -670,12 +671,28 @@ func isKilledBySignal(err error) bool {
 	// exec.Error is returned when cmd.Wait() encounters a signal-terminated process.
 	// Check the error using errors.As for proper wrapped error handling.
 	if execErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		// ExitError with no code typically means killed by signal.
-		return !execErr.Success()
+		// A plain non-zero exit is a failure, not a kill: the two must not be
+		// merged, because a killed child is reported to the model as stopped
+		// (retry with a narrower task) and a failed one as failed.
+		return terminatedAbnormally(execErr.ExitCode())
 	}
 	// For other error types, check if the message indicates a signal.
 	errStr := err.Error()
 	return len(errStr) >= 6 && errStr[len(errStr)-6:] == "killed"
+}
+
+// terminatedAbnormally reports whether an exit code says the OS ended the
+// process rather than the process choosing to exit. Unix reports a death by
+// signal as -1. Windows has no signals: a process ended by TerminateProcess
+// carries the code its killer chose (1 from Go's Kill and taskkill, so it reads
+// as an ordinary failure, and every kill pi-go itself makes is recognized
+// before this point as a timeout or a cancel), while a crash or a console
+// Ctrl-C/close arrives as an NTSTATUS error code, 0xC0000000 and up.
+func terminatedAbnormally(code int) bool {
+	if runtime.GOOS == "windows" {
+		return uint32(code) >= 0xC0000000
+	}
+	return code == -1
 }
 
 // evictCompletedAgentsLocked removes the oldest completed/failed/killed/canceled

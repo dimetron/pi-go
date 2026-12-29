@@ -2,12 +2,15 @@
 package guardrail
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/gofrs/flock"
 )
 
 // DefaultMaxDailyTokens is the default daily token limit.
@@ -60,6 +63,11 @@ type Tracker struct {
 	usage    Usage
 	limit    int64  // max total tokens per day (0 = unlimited)
 	filePath string // persistence path
+
+	// unsaved is what this process recorded but could not write to the usage
+	// file (the lock was held too long, or the write failed). It is counted in
+	// usage and goes out with the next successful write.
+	unsaved Usage
 
 	// Session context window tracking.
 	lastPromptTokens  int64 // most recent PromptTokenCount from LLM response
@@ -114,19 +122,47 @@ func (t *Tracker) AddWithCache(inputTokens, outputTokens, cachedTokens int32) er
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.ensureToday()
-
-	if t.limit > 0 {
-		projected := t.usage.TotalTokens() + int64(inputTokens) + int64(outputTokens)
-		if projected > t.limit {
-			return &LimitExceededError{
-				Limit: t.limit,
-				Used:  t.usage.TotalTokens(),
-				Asked: int64(inputTokens) + int64(outputTokens),
+	// The usage file is shared with every other pi process (subagents included),
+	// so the check and the write both happen under an inter-process lock, on the
+	// totals just re-read from disk.
+	var limitErr error
+	t.withFileLock(func(locked bool) {
+		t.refresh()
+		if t.limit > 0 {
+			projected := t.usage.TotalTokens() + int64(inputTokens) + int64(outputTokens)
+			if projected > t.limit {
+				limitErr = &LimitExceededError{
+					Limit: t.limit,
+					Used:  t.usage.TotalTokens(),
+					Asked: int64(inputTokens) + int64(outputTokens),
+				}
+				return
 			}
 		}
-	}
+		t.recordLocked(inputTokens, outputTokens, cachedTokens)
+		// Without the lock another process may be between its read and its
+		// write, and one of the two updates would be lost: keep ours for later.
+		if locked && t.save() {
+			t.unsaved = Usage{}
+			return
+		}
+		t.unsaved.add(Usage{
+			InputTokens: int64(inputTokens), OutputTokens: int64(outputTokens),
+			CachedInputTokens: max(0, int64(cachedTokens)), Requests: 1,
+		})
+	})
+	return limitErr
+}
 
+func (u *Usage) add(d Usage) {
+	u.InputTokens += d.InputTokens
+	u.OutputTokens += d.OutputTokens
+	u.CachedInputTokens += d.CachedInputTokens
+	u.Requests += d.Requests
+}
+
+// recordLocked adds one request to the in-memory totals. Must hold mu.
+func (t *Tracker) recordLocked(inputTokens, outputTokens, cachedTokens int32) {
 	t.usage.InputTokens += int64(inputTokens)
 	t.usage.OutputTokens += int64(outputTokens)
 	if cachedTokens > 0 {
@@ -143,16 +179,15 @@ func (t *Tracker) AddWithCache(inputTokens, outputTokens, cachedTokens int32) er
 			t.cachePrefixTokens = int64(inputTokens)
 		}
 	}
-	t.save()
-	return nil
 }
 
-// Check returns an error if the daily limit is already exceeded.
+// Check returns an error if the daily limit is already exceeded. It re-reads
+// the shared usage file under the lock, so spend by other processes counts.
 func (t *Tracker) Check() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.ensureToday()
+	t.withFileLock(func(bool) { t.refresh() })
 
 	if t.limit > 0 && t.usage.TotalTokens() >= t.limit {
 		return &LimitExceededError{
@@ -245,44 +280,95 @@ func (t *Tracker) ensureToday() {
 	today := time.Now().Format("2006-01-02")
 	if t.usage.Date != today {
 		t.usage = Usage{Date: today}
-		t.save()
+		t.unsaved = Usage{}
 	}
 }
 
-func (t *Tracker) load() {
+// refresh replaces the in-memory totals with the usage file's, if it holds
+// today's, plus what this process has yet to write. Must hold mu. The file is
+// replaced atomically, so reading it without the file lock is safe.
+func (t *Tracker) refresh() {
+	t.ensureToday()
+	if t.load() {
+		t.usage.add(t.unsaved)
+	}
+}
+
+// withFileLock runs fn holding an exclusive lock on a sidecar of the usage
+// file. The lock is flock(2) on Unix and LockFileEx on Windows (gofrs/flock),
+// so it serializes pi processes on every platform. If the lock cannot be taken
+// within a few seconds fn still runs, with locked false, and must not write the
+// file: a stuck lock must not stop the agent.
+func (t *Tracker) withFileLock(fn func(locked bool)) {
 	if t.filePath == "" {
+		fn(true)
 		return
+	}
+	_ = os.MkdirAll(filepath.Dir(t.filePath), 0700)
+	lk := flock.New(t.filePath + ".lock")
+	ctx, cancel := context.WithTimeout(context.Background(), lockTimeout)
+	defer cancel()
+	ok, err := lk.TryLockContext(ctx, 5*time.Millisecond)
+	locked := err == nil && ok
+	if locked {
+		defer func() { _ = lk.Unlock() }()
+	}
+	fn(locked)
+}
+
+// lockTimeout bounds the wait for the usage-file lock.
+var lockTimeout = 5 * time.Second // a variable for tests
+
+// load replaces the totals with the file's (zero when it holds another day) and
+// reports whether it could read them.
+func (t *Tracker) load() bool {
+	if t.filePath == "" {
+		return false
 	}
 
 	data, err := os.ReadFile(t.filePath)
 	if err != nil {
-		return
+		return false
 	}
 
 	var u Usage
-	if json.Unmarshal(data, &u) == nil {
-		today := time.Now().Format("2006-01-02")
-		if u.Date == today {
-			t.usage = u
-		} else {
-			// Different day — start fresh.
-			t.usage = Usage{Date: today}
-		}
+	if json.Unmarshal(data, &u) != nil {
+		return false
 	}
+	today := time.Now().Format("2006-01-02")
+	if u.Date == today {
+		t.usage = u
+	} else {
+		// Different day — start fresh.
+		t.usage = Usage{Date: today}
+	}
+	return true
 }
 
-func (t *Tracker) save() {
+// save writes the totals and reports whether the file now holds them. Must
+// hold the file lock.
+func (t *Tracker) save() bool {
 	if t.filePath == "" {
-		return
+		return true
 	}
 
 	data, err := json.MarshalIndent(t.usage, "", "  ")
 	if err != nil {
-		return
+		return false
 	}
 
 	_ = os.MkdirAll(filepath.Dir(t.filePath), 0700)
-	_ = os.WriteFile(t.filePath, data, 0600)
+	// Write to a temp file and rename, so a process that reads the file
+	// without the lock (startup) never sees a half-written one.
+	tmp := t.filePath + ".tmp"
+	if os.WriteFile(tmp, data, 0600) != nil {
+		return false
+	}
+	if os.Rename(tmp, t.filePath) != nil {
+		_ = os.Remove(tmp)
+		return false
+	}
+	return true
 }
 
 // SetContextWindowSize sets the model's context window size for display.

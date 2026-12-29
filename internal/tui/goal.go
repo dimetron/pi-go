@@ -443,7 +443,7 @@ func (m *model) printGoalSummary() {
 // outage needs. What must not happen, and cannot here, is a retry inside the
 // failed turn.
 func (m *model) continueGoalLoop(turnErr error) (tea.Model, tea.Cmd) {
-	if !m.goalActive() || m.goalCanceled || m.steering {
+	if !m.goalActive() || m.goalCanceled {
 		return m, nil
 	}
 	if m.goalTurn() == 0 {

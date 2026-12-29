@@ -7,18 +7,19 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dimetron/pi-go/internal/appinit"
 	"github.com/dimetron/pi-go/internal/config"
 )
 
 func TestBuildMCPToolsetsFromCfg_NilMCPReturnsNil(t *testing.T) {
-	if ts := buildMCPToolsetsFromCfg(config.Config{}); ts != nil {
+	if ts := appinit.BuildToolsets(config.Config{}); ts != nil {
 		t.Fatalf("expected nil toolsets, got %d", len(ts))
 	}
 }
 
 func TestBuildMCPToolsetsFromCfg_EmptyServersReturnsNil(t *testing.T) {
 	cfg := config.Config{MCP: &config.MCPConfig{}}
-	if ts := buildMCPToolsetsFromCfg(cfg); ts != nil {
+	if ts := appinit.BuildToolsets(cfg); ts != nil {
 		t.Fatalf("expected nil toolsets, got %d", len(ts))
 	}
 }
@@ -30,7 +31,7 @@ func TestBuildMCPToolsetsFromCfg_BuildsOneToolsetPerServer(t *testing.T) {
 			{Name: "url-srv", URL: "https://example.invalid/mcp"},
 		}},
 	}
-	ts := buildMCPToolsetsFromCfg(cfg)
+	ts := appinit.BuildToolsets(cfg)
 	if len(ts) != 2 {
 		t.Fatalf("expected 2 toolsets, got %d", len(ts))
 	}
@@ -50,7 +51,7 @@ func TestBuildMCPToolsetsFromCfg_SkipsServerWithNeitherCommandNorURL(t *testing.
 			{Name: "ok", Command: "echo"},
 		}},
 	}
-	ts := buildMCPToolsetsFromCfg(cfg)
+	ts := appinit.BuildToolsets(cfg)
 	if len(ts) != 1 {
 		t.Fatalf("expected 1 toolset (broken skipped), got %d", len(ts))
 	}

@@ -20,6 +20,7 @@ import (
 	pisession "github.com/dimetron/pi-go/internal/session"
 	"github.com/dimetron/pi-go/internal/sop"
 	"github.com/dimetron/pi-go/internal/subagent"
+	"github.com/dimetron/pi-go/internal/tools"
 )
 
 // SidebarWidth is the fixed width of the right sidebar.
@@ -138,6 +139,7 @@ type SidebarRenderInput struct {
 	A2AAgents     []A2AAgentEntry      // A2A agents section; nil = hidden
 	MemoryStatus  *palace.PalaceStatus // memory palace status; nil = hidden
 	Artifacts     []ArtifactEntry      // artifacts section; nil/empty = hidden
+	Todos         []tools.TodoItem     // the model's todo list; nil/empty = hidden
 	Palette       Palette              // resolved theme palette; zero = dark default
 }
 
@@ -396,7 +398,7 @@ func foldSection(sec []string, st sidebarStyles) []string {
 // identity and repo state sit above the SOP diagram, and the sections below it are
 // ambient status.
 var sidebarSectionNames = []string{
-	"version", "mood", "model", "artifacts", "git", "mode", "graph",
+	"version", "mood", "model", "artifacts", "git", "mode", "todo", "graph",
 	"agents", "skills", "memory", "goal", "mcp", "a2a", "loading",
 }
 
@@ -411,6 +413,7 @@ func sidebarSections(in SidebarRenderInput, innerW int, st sidebarStyles) [][]st
 		sidebarArtifactLines(in, innerW, st),
 		sidebarGitLines(in, innerW, st),
 		sidebarModeLines(in, innerW, st),
+		sidebarTodoLines(in, innerW, st),
 		graphSection(in, 0, innerW, st),
 		sidebarAgentLines(in, innerW, st),
 		sidebarSkillLines(in, st),

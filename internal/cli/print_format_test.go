@@ -29,3 +29,16 @@ func TestToolArgsPreviewAndPrintFormatting(t *testing.T) {
 		t.Fatalf("done = %q", done)
 	}
 }
+
+func TestFormatPrintToolResultNamesADenial(t *testing.T) {
+	if got := formatPrintToolResult("bash", map[string]any{"content": "ok"}); !strings.Contains(got, "bash done") {
+		t.Errorf("success = %q", got)
+	}
+	denied := formatPrintToolResult("bash", map[string]any{"error": "permission denied: x", "kind": "permission_denied"})
+	if strings.Contains(denied, "done") || !strings.Contains(denied, "bash denied") {
+		t.Errorf("a denied call is reported as %q", denied)
+	}
+	if got := formatPrintToolResult("read", map[string]any{"error": "boom"}); !strings.Contains(got, "read failed") {
+		t.Errorf("an error is reported as %q", got)
+	}
+}

@@ -41,15 +41,28 @@ type TreeOutput struct {
 	Tree  string `json:"tree"`
 	Dirs  int    `json:"dirs"`
 	Files int    `json:"files"`
+	// FullOutputPath holds the whole listing when Tree was cut short.
+	FullOutputPath string `json:"full_output_path,omitempty"`
 }
 
 func newTreeTool(sb *Sandbox) (tool.Tool, error) {
-	return newTool("tree", "Show directory tree structure. Parameters: 'path' (directory to list, default '.') and 'depth' (max recursion depth, default 3, max 10). Returns an indented tree view of files and directories. Skips hidden and common non-code directories.", func(_ agent.Context, input TreeInput) (TreeOutput, error) {
-		return treeHandler(sb, input)
+	return newTool("tree", "Show directory tree structure. Parameters: 'path' (directory to list, default '.') and 'depth' (max recursion depth, default 3, max 10). Returns an indented tree view of files and directories. Skips hidden and common non-code directories.", func(ctx agent.Context, input TreeInput) (TreeOutput, error) {
+		out, full, err := treeRender(sb, input)
+		if err == nil && len(out.Tree) < len(full) {
+			out.FullOutputPath = Spill(ctx, full)
+		}
+		return out, err
 	})
 }
 
 func treeHandler(sb *Sandbox, input TreeInput) (TreeOutput, error) {
+	out, _, err := treeRender(sb, input)
+	return out, err
+}
+
+// treeRender returns the output along with the untruncated listing, so the tool
+// can spill what truncateOutput cut.
+func treeRender(sb *Sandbox, input TreeInput) (TreeOutput, string, error) {
 	root := input.Path
 	if root == "" {
 		root = "."
@@ -65,7 +78,7 @@ func treeHandler(sb *Sandbox, input TreeInput) (TreeOutput, error) {
 
 	rel, err := sb.Resolve(root)
 	if err != nil {
-		return TreeOutput{}, err
+		return TreeOutput{}, "", err
 	}
 
 	fsys := sb.FS()
@@ -87,7 +100,7 @@ func treeHandler(sb *Sandbox, input TreeInput) (TreeOutput, error) {
 		Tree:  truncateOutput(b.String()),
 		Dirs:  dirs,
 		Files: files,
-	}, nil
+	}, b.String(), nil
 }
 
 func buildTree(fsys fs.FS, dir, prefix string, depth int, b *strings.Builder, dirs, files, count *int) {
