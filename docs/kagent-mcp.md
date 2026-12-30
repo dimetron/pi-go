@@ -215,9 +215,8 @@ through `notice.Notifyf` and skips it rather than failing the run.
 
 ## Notes
 
-- **Do not rely on `gh` for MCP.** The image ships `gh` (and `gcx`), but the
-  GitHub MCP server is a separate HTTP service; `gh` contributes a token, not a
-  transport.
+- **Do not rely on `gh` for MCP.** The image ships `gh`, but the GitHub MCP
+  server is a separate HTTP service; `gh` contributes a token, not a transport.
 - **Tool count is context, and it is not free.** 16 tools from `repos` alone.
   `X-MCP-Toolsets` is the lever; the GitHub server's tool schemas change without
   a versioning contract, so a prompt built around specific tool names can drift.
