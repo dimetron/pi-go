@@ -29,22 +29,32 @@ The image runs `pi a2a`, which serves:
 - **readiness** at `/readyz` on `:8081` (Substrate ActorTemplate probe)
 - **durable pi state** under `/data` (Substrate durable dir mount)
 
-The Substrate sandbox blocks `apt-get` at runtime (`setgroups` is denied in the
-gVisor sandbox), so the image bakes in the tools a coding agent needs:
+The image is built `FROM scratch` with a minimal root filesystem: a few Wolfi
+packages, `arkade` and `pi`. It has no package manager, and nothing can
+be installed with one at runtime, so the image bakes in the tools a coding agent
+needs:
 
 | Tool | Why |
 |---|---|
+| `bash` | the bash tool runs `bash -c` |
 | `git` | clone repos, `git diff/log/status` tools |
+| `gh` | GitHub CLI: PRs, issues, releases, `gh api`; needs a token (`GH_TOKEN`) for private repos and writes |
 | `ripgrep` (`rg`) | the grep tool's fast path |
 | `curl`, `wget` | fetch tarballs and API payloads |
 | `jq` | JSON manipulation |
-| `python3` + `pip` | scripting/parsing helper |
-| `gh` | GitHub CLI — PRs, issues, releases, `gh api` (pinned release + SHA-256) |
-| `gcx` | Grafana `gcx` — Grafana Cloud/LGTM CLI (pinned release + SHA-256) |
-| `go` | build/run Go projects (installed via `arkade system install go`) |
-| `arkade` | on-demand CLI installs (`arkade get kubectl helm rg ...`) |
-| `build-essential`, `unzip`, `xz-utils`, `zip`, `tar` | build + archive support |
-| `vim-tiny` | minimal editor for the bash tool |
+| `xz` | `.tar.xz` archives |
+| `arkade` | on-demand CLI installs (`arkade get kubectl helm ...`), pinned release + SHA-256 |
+| `busybox` | `sh`, `find`, `grep`, `sed`, `awk`, `tar`, `unzip`, `vi` and the other base commands |
+
+Not included: `gcx`, Go, Python and a C toolchain. `arkade get` installs into
+`/data/.arkade/bin`, which is on `PATH`; it needs an egress policy that allows
+the download (`github-egress` and `pi-go-devtools-egress` in the rendered
+manifest). An agent that has to build or test code needs an image of its own
+with that toolchain added.
+
+The base commands are busybox's, which lack some GNU options. Wolfi is a rolling
+distribution, so a rebuild picks up newer package versions; deploy by digest.
+The Dockerfile records why Wolfi was chosen over Alpine.
 
 ## Build the image
 
