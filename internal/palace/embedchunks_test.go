@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // embedChunks indexes its results rather than appending them. That distinction
@@ -216,5 +217,88 @@ func TestMineProjectEmbedsChunksMinedKeywordOnly(t *testing.T) {
 	// Vectors survive a later run without an embedder.
 	if got := mine(nil); got.Added != 0 {
 		t.Errorf("keyword-only run overwrote %d embedded chunks", got.Added)
+	}
+}
+
+// dimsEmbedder returns the same vector of a fixed length for every text.
+type dimsEmbedder int
+
+func (d dimsEmbedder) Embed(texts []string) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for i := range out {
+		out[i] = make([]float32, d)
+		out[i][0] = 1
+	}
+	return out, nil
+}
+
+func (dimsEmbedder) Close() {}
+
+// Vectors of another length come from another model: mining replaces them.
+func TestMineProjectReplacesVectorsOfAnotherModel(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "notes.md"),
+		[]byte(strings.Repeat("the zanzibar module authorizes every request. ", 4)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := newTestStore(t)
+	for _, step := range []struct {
+		dims dimsEmbedder
+		adds bool
+	}{{384, true}, {384, false}, {768, true}, {768, false}} {
+		result, err := MineProject(context.Background(), NewWithStore(store, step.dims), dir, &MineConfig{Wing: "w"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (result.Added > 0) != step.adds {
+			t.Errorf("mining with %d dims added %d, want added = %v", step.dims, result.Added, step.adds)
+		}
+	}
+	rows, err := store.GetAllEmbeddings(context.Background(), DrawerFilter{Wing: "w"})
+	if err != nil || len(rows) == 0 {
+		t.Fatalf("got %d embeddings, err = %v", len(rows), err)
+	}
+	for _, r := range rows {
+		if len(r.Embedding) != 768 {
+			t.Errorf("%s has %d dims, want 768", r.DrawerID, len(r.Embedding))
+		}
+	}
+}
+
+// Leftover vectors of another model must not push keyword matches out.
+func TestSearchIgnoresVectorsOfAnotherModel(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	for i := range 20 {
+		if err := store.InsertDrawer(ctx, &Drawer{ID: fmt.Sprintf("old%02d", i), Wing: "w", Room: "r",
+			Content: "unrelated", Embedding: make([]float32, 384), CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.InsertDrawer(ctx, &Drawer{ID: "match", Wing: "w", Room: "r",
+		Content: "the zanzibar module", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := NewWithStore(store, dimsEmbedder(768)).Search(ctx, SearchQuery{Query: "zanzibar", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || hits[0].Drawer.ID != "match" {
+		t.Errorf("hits = %+v, want only the keyword match", hits)
+	}
+}
+
+// A chunk mined without a vector is still recognized as a duplicate.
+func TestAddDrawerFindsDuplicateMinedKeywordOnly(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	mined := buildDrawers([]chunkJob{{wing: "w", room: "r", relPath: "a.md", content: "same text"}}, nil, &MineResult{})
+	if _, err := store.BatchInsertDrawers(ctx, mined); err != nil {
+		t.Fatal(err)
+	}
+	_, err := NewWithStore(store, nil).AddDrawer(ctx, DrawerInput{Wing: "w", Room: "r", Content: "same text"})
+	var dup *DuplicateError
+	if !errors.As(err, &dup) {
+		t.Errorf("err = %v, want a DuplicateError", err)
 	}
 }

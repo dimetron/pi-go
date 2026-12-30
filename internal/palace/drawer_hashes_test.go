@@ -21,7 +21,7 @@ func TestDrawerHashes(t *testing.T) {
 	ctx := context.Background()
 
 	if err := store.InsertDrawer(ctx, &Drawer{
-		ID: "d1", Wing: "backend", Room: "auth", Content: "token check", ContentHash: "h1",
+		ID: "d1", Wing: "backend", Room: "auth", Content: "token check", ContentHash: "h1", Embedding: []float32{1, 2, 3},
 	}); err != nil {
 		t.Fatalf("InsertDrawer: %v", err)
 	}
@@ -39,8 +39,8 @@ func TestDrawerHashes(t *testing.T) {
 	if len(hashes) != 1 {
 		t.Fatalf("got %d hashes, want 1: %v", len(hashes), hashes)
 	}
-	if hashes["d1"] != "h1" {
-		t.Errorf("hashes[d1] = %q, want %q", hashes["d1"], "h1")
+	if want := (StoredChunk{Hash: "h1", Dims: 3}); hashes["d1"] != want {
+		t.Errorf("hashes[d1] = %+v, want %+v", hashes["d1"], want)
 	}
 }
 
@@ -102,7 +102,7 @@ func TestDrawerHashesScanError(t *testing.T) {
 	// planted, then plant one.
 	for _, stmt := range []string{
 		`DROP TABLE drawers`,
-		`CREATE TABLE drawers (id TEXT, wing TEXT, content_hash TEXT)`,
+		`CREATE TABLE drawers (id TEXT, wing TEXT, content_hash TEXT, embedding BLOB)`,
 		`INSERT INTO drawers (id, wing, content_hash) VALUES ('d1', 'backend', NULL)`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {

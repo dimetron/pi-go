@@ -63,10 +63,7 @@
     // ${containerEnv:PATH} still resolves against the *base image* — which
     // silently drops /usr/local/go/bin, node, python and cargo. Extra entries
     // go in remoteEnv, where ${containerEnv:PATH} sees the assembled value.
-    "GOPATH": "/home/vscode/go",
-    // Matches `export GOEXPERIMENT := simd` in the Makefile and the
-    // workflow-level env in ci.yml, so the build cache is not split.
-    "GOEXPERIMENT": "simd"
+    "GOPATH": "/home/vscode/go"
   },
   // Provider keys are read straight from the host environment; absent ones
   // simply arrive empty. See CONTRIBUTING.md — at least one is needed to

@@ -23,6 +23,9 @@ func looseObjects(t *testing.T, s *Store) int {
 // too; only what git does not have is written to the store.
 func TestSnapshotBorrowsProjectObjects(t *testing.T) {
 	main := newRepo(t)
+	// Git for Windows checks files out with CRLF, which are then not the committed
+	// bytes: the store keeps files as they are, so there would be nothing to borrow.
+	git(t, main, "config", "core.autocrlf", "false")
 	linked := filepath.Join(filepath.Dir(main), "linked")
 	git(t, main, "worktree", "add", "-q", linked)
 	for name, p := range map[string]string{"main": main, "worktree": linked} {

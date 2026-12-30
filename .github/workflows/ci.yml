@@ -9,11 +9,6 @@ on:
 permissions:
   contents: read
 
-# No workflow-wide GOEXPERIMENT: Go 1.27 changed the simd/archsimd intrinsics
-# API, which gomlx/compute's amd64 kernels (gated on goexperiment.simd) do not
-# compile against yet. The measured benefit of those kernels was noise anyway
-# (see Makefile history), so builds now use the default experiment set.
-
 jobs:
   vscode:
     name: VS Code extension

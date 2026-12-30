@@ -194,12 +194,10 @@ func TestBuildDrawers(t *testing.T) {
 	if drawers[1].Embedding != nil {
 		t.Error("second drawer should have no embedding")
 	}
-	if got, want := drawers[0].ContentHash, HashContent("alpha"); got != want {
-		t.Errorf("embedded drawer hash = %q, want %q", got, want)
-	}
-	// Marked, so a later run retries the embedding instead of skipping it.
-	if got, want := drawers[1].ContentHash, unembeddedHash("beta"); got != want {
-		t.Errorf("unembedded drawer hash = %q, want %q", got, want)
+	for i, content := range []string{"alpha", "beta"} {
+		if got, want := drawers[i].ContentHash, HashContent(content); got != want {
+			t.Errorf("drawer %d hash = %q, want %q", i, got, want)
+		}
 	}
 	for i, d := range drawers {
 		if d.SourceFile != "a.go" || d.AddedBy != "miner:project" {

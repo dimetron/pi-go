@@ -23,14 +23,14 @@ Use this skill when the user wants to:
 
 Runs `pi memory mine` to walk a directory and ingest files as palace drawers:
 
-1. **Source mining** (default): Walks the directory tree, chunks source files (1500 chars, 200 overlap), assigns rooms via `mempalace.yaml` patterns or directory structure, generates embeddings, deduplicates (cosine >= 0.9), and stores as drawers.
+1. **Source mining** (default): Walks the directory tree, chunks source files, assigns rooms via `mempalace.yaml` patterns or directory structure, generates embeddings, deduplicates (cosine >= 0.9), and stores as drawers.
 
 2. **Conversation mining** (`--convos`): Parses JSONL (pi-go or Claude Code format) and plaintext conversations, pairs user+assistant turns, and stores as drawers with importance=4.
 
 ## Steps
 
 1. Check if `palace.db` exists (run `pi memory init .` if not)
-2. Check if the embedding model is downloaded (run `pi memory model download` if not)
+2. Check that Ollama is running with the embedding model (`ollama pull embeddinggemma`), or that `palace.keyword_only` is set in config
 3. Run the mine command:
 
 ```bash
@@ -64,7 +64,7 @@ Examples:
 
 - `pi` binary must be built and available (`go build -o pi ./cmd/pi`)
 - Palace DB must be initialized (`pi memory init .`)
-- For semantic search, embedding model must be downloaded (`pi memory model download`)
+- Ollama with the `embeddinggemma` model, or `"palace": {"keyword_only": true}` in config for keyword search only
 
 ## Notes
 

@@ -58,9 +58,6 @@ pi memory kg query "entity"
 
 # Initialize new palace
 pi memory init <path>
-
-# Download embedding model
-pi memory model download
 ```
 
 ## Test Coverage
@@ -70,7 +67,6 @@ pi memory model download
 | `newMemoryCmd` | 100% |
 | `scanRoomCandidates` | 92.3% |
 | `runMemoryStatus` | 90.0% |
-| `runMemoryModelStatus` | 90.0% |
 | `runMemoryRecent` | 82.8% |
 | `runMemoryMine` | 84.8% |
 | `runMemoryWakeUp` | 81.2% |

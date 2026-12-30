@@ -2,7 +2,7 @@
 name: memory-status
 description: >
   Show MemPalace memory system status — drawer counts, wings, rooms,
-  knowledge graph stats, and embedding model state.
+  knowledge graph stats, and search mode.
 user_invocable: true
 metadata:
   author: dimetron
@@ -15,7 +15,7 @@ Use this skill when the user wants to:
 
 - Check the current state of the palace memory system
 - See how many drawers, wings, and rooms exist
-- Verify the embedding model is loaded
+- Check whether semantic search is available
 - View knowledge graph statistics (entities, triples, predicates)
 - Diagnose palace issues or verify mining results
 
@@ -26,7 +26,7 @@ Runs `pi memory status` to display a comprehensive overview of the palace:
 - **Drawer count**: Total knowledge units stored
 - **Wing count**: Number of project namespaces
 - **Room count**: Number of topical areas
-- **Model status**: Whether the embedding model is loaded
+- **Search**: `semantic + keyword`, or `keyword only`
 - **Knowledge Graph**: Entity count, triple count (active vs total), predicates in use
 - **Wing details**: Per-wing breakdown of drawers and rooms
 
@@ -76,5 +76,5 @@ pi memory wake-up
 ## Notes
 
 - If the palace DB doesn't exist, the command exits gracefully with instructions
-- Model "not loaded" means semantic search falls back to FTS5 keyword matching
-- Run `pi memory model download` to enable semantic embeddings
+- `keyword only` means search uses FTS5 keyword matching
+- Run Ollama with the `embeddinggemma` model to enable semantic search
