@@ -47,6 +47,12 @@ func WithProtected(patterns ...string) ExtraDirOption {
 // second kind is persistent code execution on the next launch. The trailing "*"
 // on .env, config.json and mcp.json also covers the .bak copies pi-go writes
 // beside them, which hold the same secrets.
+//
+// sessions/*/checkpoint is a leftover: pi-go no longer writes checkpoint
+// stores, but the snapshots of users who upgraded are still on disk, and they
+// hold untracked files (a secret that was never gitignored included) from
+// every project that session ran in. Nothing reads them, so nothing should be
+// able to open them either. Drop the entry once no such directory can remain.
 func PiHomeProtected() []string {
 	return []string{
 		".env*",
@@ -59,6 +65,7 @@ func PiHomeProtected() []string {
 		"*_auth.json*",
 		"plugins/installed.json*",
 		"sigstore",
+		"sessions/*/checkpoint",
 	}
 }
 

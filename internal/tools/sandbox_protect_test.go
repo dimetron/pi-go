@@ -16,18 +16,19 @@ func protectedFixture(t *testing.T) (sb *Sandbox, root, home string) {
 	root = t.TempDir()
 	home = filepath.Join(t.TempDir(), ".pi-go")
 	for path, body := range map[string]string{
-		".env":                      "KEY=secret\n",
-		".env.bak":                  "KEY=old\n",
-		"config.json":               `{"hooks":[]}`,
-		"permissions.json":          `{"rules":[]}`,
-		"xai_auth.json":             "{}",
-		"mcp-oauth/server/token":    "tok",
-		"plugins/installed.json":    "{}",
-		"plugins/other/readme.md":   "ok",
-		"sessions/abc/events.jsonl": "{}",
-		"skills/demo/SKILL.md":      "skill",
-		"memory/note.md":            "note",
-		"log/2026/pi.log":           "log",
+		".env":                                  "KEY=secret\n",
+		".env.bak":                              "KEY=old\n",
+		"config.json":                           `{"hooks":[]}`,
+		"permissions.json":                      `{"rules":[]}`,
+		"xai_auth.json":                         "{}",
+		"mcp-oauth/server/token":                "tok",
+		"plugins/installed.json":                "{}",
+		"plugins/other/readme.md":               "ok",
+		"sessions/abc/events.jsonl":             "{}",
+		"skills/demo/SKILL.md":                  "skill",
+		"memory/note.md":                        "note",
+		"log/2026/pi.log":                       "log",
+		"sessions/abc/checkpoint/objects/ab/cd": "obj",
 	} {
 		full := filepath.Join(home, filepath.FromSlash(path))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -72,6 +73,7 @@ func TestSandboxProtected_RefusesEveryOperation(t *testing.T) {
 		".env", ".env.bak", "config.json", "xai_auth.json",
 		"mcp-oauth", "mcp-oauth/server", "mcp-oauth/server/token",
 		"plugins/installed.json", "permissions.json", "permissions.json.bak", "permissions.json.tmp",
+		"sessions/abc/checkpoint", "sessions/abc/checkpoint/objects/ab/cd",
 	} {
 		t.Run(rel, func(t *testing.T) { requireProtected(t, sb, filepath.Join(home, filepath.FromSlash(rel))) })
 	}
