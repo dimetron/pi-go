@@ -6,11 +6,28 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/dimetron/pi-go/internal/run/runtest"
 )
+
+// endTurn stops the running turn and waits until the session has written its last
+// event, so the test's directory can be removed.
+func endTurn(t *testing.T, m *model) {
+	t.Helper()
+	if m.agentCancel != nil {
+		m.agentCancel()
+	}
+	sess := m.runSession()
+	m.stopRunSession()
+	select {
+	case <-sess.Done():
+	case <-time.After(20 * time.Second):
+		t.Error("the run session did not end")
+	}
+}
 
 // openUndo returns a model with a /undo preview on screen for one edited file.
 func openUndo(t *testing.T) (m *model, dir string) {
@@ -20,7 +37,7 @@ func openUndo(t *testing.T) (m *model, dir string) {
 	m = undoModel(t, dir)
 	rig := runtest.NewRig(t, runtest.Fault{Steps: runtest.Script(runtest.Reply("ok"), runtest.Reply("ok"))})
 	m.cfg.Agent, m.cfg.SessionID, m.cfg.Run = rig.Agent, rig.SessionID, rig.Deps
-	t.Cleanup(m.stopRunSession)
+	t.Cleanup(func() { endTurn(t, m) })
 	m.checkpointer().take(context.Background(), "edit")
 	putFile(t, filepath.Join(dir, "a.txt"), "v2")
 	_, cmd := m.handleUndoCommand(nil)
@@ -56,7 +73,6 @@ func TestNoTurnStartsWhileUndoIsOpen(t *testing.T) {
 	if m.lastPrompt != "next task" {
 		t.Errorf("started %q, want the user's prompt first", m.lastPrompt)
 	}
-	m.agentCancel()
 }
 
 func TestCancelingUndoStartsHeldWork(t *testing.T) {
@@ -66,7 +82,6 @@ func TestCancelingUndoStartsHeldWork(t *testing.T) {
 	if m.undo != nil || !m.running {
 		t.Errorf("undo=%v running=%v after cancel", m.undo, m.running)
 	}
-	m.agentCancel()
 }
 
 // A file made while the question was open was not in the list, so it is not
