@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/dimetron/pi-go/internal/appinit"
 	"github.com/dimetron/pi-go/internal/atif"
-	"github.com/dimetron/pi-go/internal/checkpoint"
 	"github.com/dimetron/pi-go/internal/extension"
 	agentrun "github.com/dimetron/pi-go/internal/run"
 	"github.com/dimetron/pi-go/internal/run/runtest"
@@ -180,47 +178,4 @@ func TestTurnEndHookSkippedOrWithoutVerdict(t *testing.T) {
 	if len(stats) != 1 || stats[0]["result"] != "error" {
 		t.Errorf("stats = %v", stats)
 	}
-}
-
-func TestTakeRecorded(t *testing.T) {
-	var got []map[string]any
-	rec := statsFunc(func(event string, data map[string]any) {
-		if event != "checkpoint" {
-			t.Errorf("event = %q", event)
-		}
-		got = append(got, data)
-	})
-	var none *checkpointer
-	none.takeRecorded(context.Background(), "p", rec)
-
-	dir := gitRepo(t)
-	putFile(t, filepath.Join(dir, "a.txt"), "1")
-	c := newCheckpointer(openTestStore(t, dir))
-	c.takeRecorded(context.Background(), "p", rec)
-	if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
-		t.Fatal(err)
-	}
-	c.takeRecorded(context.Background(), "p", rec)
-	c.off = true
-	c.takeRecorded(context.Background(), "p", rec)
-
-	var results []any
-	for _, d := range got {
-		results = append(results, d["result"])
-	}
-	if len(got) != 4 || results[0] != "unavailable" || results[1] != "ok" || results[2] != "failed" || results[3] != "off" {
-		t.Fatalf("results = %v", results)
-	}
-	if got[1]["files"] != 1 || got[2]["error"] == "" {
-		t.Errorf("records = %v", got)
-	}
-}
-
-func openTestStore(t *testing.T, project string) *checkpoint.Store {
-	t.Helper()
-	s, err := checkpoint.Open(context.Background(), checkpoint.Config{SessionDir: t.TempDir(), Project: project, Home: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
 }

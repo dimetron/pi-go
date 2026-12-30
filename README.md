@@ -395,7 +395,6 @@ reconstruct the text; that is how every consumer uses it.
 | `/branch`       | Create a conversation branch                             |
 | `/commit`       | Generate and apply a git commit                          |
 | `/compact`      | Compact session history                                  |
-| `/undo`         | Restore the files to before the last turn; `/undo redo` reverses it (see below) |
 | `/agents`       | Show running subagents                                   |
 | `/history`      | Show command history                                     |
 | `/plan`         | Start a Plan-Driven Development (PDD) session (auto-resumes if a spec exists) |
@@ -425,31 +424,6 @@ are running; Esc still cancels at once.
 The agent keeps a task list with the `todo` tool. Each call replaces the whole
 list, the sidebar shows it, and the list is the last `todo` result of the
 session, so `--continue` and branches bring it back with no extra file.
-
-### Undo: file checkpoints
-
-Before each prompt you type, pi snapshots the project's files into a git
-directory of its own under the session (`~/.pi-go/sessions/<id>/checkpoint`),
-leaving your index, branches and history alone. The snapshot includes untracked
-files and whatever `bash` changed, and skips ignored files.
-
-`/undo` lists the files it would change, asks for confirmation (Enter restores,
-Esc cancels), restores the files, and tells the model on its next turn that they
-were restored. `/undo redo` returns to the state before the last `/undo`. It
-refuses while a turn is running.
-
-- Restoring **deletes files created since the checkpoint**, including files you
-  made yourself in an editor; the list shows them before you confirm.
-- Nested repositories and submodules are not covered, and untracked files over
-  2 MiB are left out; pi says so once. The store is off, with one notice, when
-  the project is your home or root directory, is not a git repository, or is
-  too large. An untracked, un-ignored secret *is* copied into the store.
-- The store reads the project's own git objects instead of copying them. If a
-  `git gc` removed one that a checkpoint needs, `/undo` says so and changes
-  nothing.
-- A first snapshot that takes over 5 seconds is skipped and tried again on the
-  next prompt; after three such failures checkpoints are off for the session.
-- Checkpoints are taken by the TUI. Print, JSON, RPC and ACP/A2A runs take none.
 
 ### Subagent results
 

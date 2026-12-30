@@ -86,7 +86,6 @@ func TestCplxSlashCommandSpecs_CoverExpectedSet(t *testing.T) {
 		"/help", "/clear", "/copy", "/model", "/session", "/context", "/branch",
 		"/compact", "/subagents", "/history", "/login", "/commit", "/plan", "/run",
 		"/pr-autofix",
-		"/undo",
 		"/retry",
 		"/goal",
 		"/skills", "/skill-list", "/skill-load", "/skill-create", "/theme", "/timeline", "/ping",
@@ -120,7 +119,6 @@ func TestCplxSlashCommands_DerivedOrder(t *testing.T) {
 		// After /plan, so "/p" still completes to /plan and "/pr" is
 		// unambiguous: autocomplete returns the first prefix match.
 		"/pr-autofix",
-		"/undo",
 		// After /run, so "/r" still completes to /run.
 		"/retry",
 		"/goal",

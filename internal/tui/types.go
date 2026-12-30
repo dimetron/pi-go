@@ -5,7 +5,6 @@ import (
 
 	"github.com/dimetron/pi-go/internal/agent"
 	"github.com/dimetron/pi-go/internal/appinit"
-	"github.com/dimetron/pi-go/internal/checkpoint"
 	"github.com/dimetron/pi-go/internal/config"
 	"github.com/dimetron/pi-go/internal/extension"
 	"github.com/dimetron/pi-go/internal/logger"
@@ -108,9 +107,6 @@ type Config struct {
 	// Approvals answers permission "ask" rules with a prompt in the transcript.
 	// Nil leaves them to the policy's approver (none: "ask" is a denial).
 	Approvals *Approvals
-	// Checkpoints takes a file checkpoint before each user turn and backs
-	// /undo. Nil turns both off.
-	Checkpoints *checkpoint.Store
 	// BackgroundCh receives finished background subagent runs; the TUI feeds
 	// each to the model as a synthetic follow-up. Nil when the tool is off.
 	BackgroundCh <-chan tools.BackgroundResult
@@ -188,9 +184,8 @@ type InitResult struct {
 	MCPToolsets []adktool.Toolset
 	// MCPServers holds the configured MCP server definitions.
 	MCPServers []extension.MCPServerConfig
-	// Approvals, Checkpoints and BackgroundCh: see Config.
+	// Approvals and BackgroundCh: see Config.
 	Approvals    *Approvals
-	Checkpoints  *checkpoint.Store
 	BackgroundCh <-chan tools.BackgroundResult
 }
 

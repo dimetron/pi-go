@@ -19,7 +19,6 @@ import (
 	"github.com/dimetron/pi-go/internal/agent"
 	"github.com/dimetron/pi-go/internal/appinit"
 	"github.com/dimetron/pi-go/internal/autocompact"
-	"github.com/dimetron/pi-go/internal/checkpoint"
 	"github.com/dimetron/pi-go/internal/config"
 	"github.com/dimetron/pi-go/internal/extension"
 	"github.com/dimetron/pi-go/internal/guardrail"
@@ -459,15 +458,6 @@ func deferredInit(
 		sessionLog.SessionStart(sessionID, llm.Name(), providerName, provider.BackendName(provider.Info{Provider: providerName}, config.APIKeys()[providerName], baseURL), baseURL, "interactive")
 	}
 
-	// File checkpoints, one per user turn, back /undo. Off (with one notice)
-	// when the project is unsuitable.
-	checkpoints := openCheckpoints(ctx, filepath.Join(sessionsPath, sessionID), cwd, func(msg string) {
-		select {
-		case noticeCh <- msg:
-		default:
-		}
-	})
-
 	// Commit message function.
 	commitMsgFn := buildCommitMsgFunc(ctx, cfg)
 
@@ -502,7 +492,6 @@ func deferredInit(
 			MCPToolsets:     ps.mcpToolsets,
 			MCPServers:      buildMCPServerConfigs(cfg),
 			Approvals:       approvals,
-			Checkpoints:     checkpoints,
 			BackgroundCh:    bgCh,
 		},
 	}
@@ -1188,20 +1177,4 @@ func planAutoFixEnabled(cfg config.Config) bool {
 		return true
 	}
 	return *cfg.PlanAutoFix
-}
-
-// openCheckpoints opens the checkpoint store for a session directory. A project
-// that cannot be checkpointed (home or root directory, no git, too large)
-// yields nil and one notice; the session runs without /undo.
-func openCheckpoints(ctx context.Context, sessionDir, project string, notify func(string)) *checkpoint.Store {
-	store, err := checkpoint.Open(ctx, checkpoint.Config{SessionDir: sessionDir, Project: project})
-	if err == nil {
-		return store
-	}
-	if d, ok := checkpoint.Disabled(err); ok {
-		notify(d.Error() + " (/undo is unavailable)")
-	} else {
-		notify("checkpoints unavailable: " + err.Error() + " (/undo is unavailable)")
-	}
-	return nil
 }
