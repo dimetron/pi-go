@@ -44,19 +44,26 @@ func TestOneShotMore(t *testing.T) {
 	t.Cleanup(o.Close)
 	untilTurnEnd(t, o)
 
-	// Nothing running, nothing queued: the run is over.
-	if follows, note := o.more(context.Background()); follows || note != "" {
-		t.Fatalf("idle session: follows=%v note=%q", follows, note)
-	}
-	// A delivered result queues a follow-up: another turn follows.
+	// A delivered result runs as a follow-up turn. It must be reported even when
+	// that turn is already over, because its events have not been read yet.
 	if err := run.BackgroundSink(o.sess).DeliverBackground(tools.BackgroundResult{Handle: "bg-1",
 		Result: tools.AgentResult{Agent: "explore", Status: tools.StatusAnswered, Result: "ok"}}); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case <-o.sess.Idle():
+	case <-time.After(20 * time.Second):
+		t.Fatal("the follow-up turn did not finish")
 	}
 	if follows, _ := o.more(context.Background()); !follows {
 		t.Fatal("a delivered background result must run as a follow-up turn")
 	}
 	untilTurnEnd(t, o)
+
+	// Every turn end read, nothing running, nothing queued: the run is over.
+	if follows, note := o.more(context.Background()); follows || note != "" {
+		t.Fatalf("all turns read: follows=%v note=%q", follows, note)
+	}
 }
 
 func TestOneShotMore_WithoutRegistry(t *testing.T) {
