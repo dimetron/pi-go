@@ -187,14 +187,8 @@ type model struct {
 	// Commit flow state.
 	commit *commitState
 
-	// approval is the permission question awaiting a key; undo is a /undo
-	// awaiting confirmation; cp takes the per-turn file checkpoints.
-	approval       *approvalAsk
-	undo           *undoState
-	heldBackground []tools.BackgroundResult // finished while /undo was open; see finishUndo
-	cp             *checkpointer
-	// pendingNote is told to the model with the next prompt (after /undo).
-	pendingNote string
+	// approval is the permission question awaiting a key.
+	approval *approvalAsk
 
 	// Login flow state.
 	login *loginState
@@ -1127,9 +1121,6 @@ func (m *model) handleInputSubmit(msg InputSubmitMsg) (tea.Model, tea.Cmd, bool)
 		if m.running && !isGoalControlCommand(msg.Text) {
 			return m, nil, true
 		}
-		if m.undo != nil {
-			return m, m.setFlash("/undo is still running; try again when it is done"), true
-		}
 		model, cmd := m.handleSlashCommand(msg.Text)
 		return model, cmd, true
 	}
@@ -1247,12 +1238,6 @@ func (m *model) updateAgentStream(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		return model, cmd, true
 	case approvalAskMsg:
 		model, cmd := m.handleApprovalAsk(msg)
-		return model, cmd, true
-	case undoPreviewMsg:
-		model, cmd := m.handleUndoPreview(msg)
-		return model, cmd, true
-	case undoDoneMsg:
-		model, cmd := m.handleUndoDone(msg)
 		return model, cmd, true
 	case backgroundMsg:
 		model, cmd := m.handleBackground(msg)
@@ -1555,7 +1540,6 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// Overlays get first refusal, even while the agent runs.
 	for _, handle := range []keyHandler{
 		m.handleApprovalKey,
-		m.handleUndoKey,
 		m.handleCommitKey,
 		m.handleLoginKey,
 		m.handleSkillCreateKey,
@@ -3027,7 +3011,6 @@ func (m *model) handleInitEvent(msg initEventMsg) (tea.Model, tea.Cmd) {
 		m.cfg.MCPToolsets = r.MCPToolsets
 		m.cfg.MCPServers = r.MCPServers
 		m.cfg.Approvals = r.Approvals
-		m.cfg.Checkpoints = r.Checkpoints
 		m.cfg.BackgroundCh = r.BackgroundCh
 
 		// Update input model with loaded skills.

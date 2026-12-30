@@ -46,10 +46,6 @@ func NewBackgroundSink() (tools.BackgroundSink, <-chan tools.BackgroundResult) {
 // transcript says what arrived; the model sees it fenced as subagent output.
 func (m *model) handleBackground(msg backgroundMsg) (tea.Model, tea.Cmd) {
 	rearm := waitForBackground(m.cfg.BackgroundCh)
-	if m.undo != nil {
-		m.heldBackground = append(m.heldBackground, msg.result)
-		return m, rearm
-	}
 	return m, tea.Batch(m.deliverBackground(msg.result), rearm)
 }
 

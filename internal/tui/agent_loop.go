@@ -365,10 +365,8 @@ type agentRunConfig struct {
 	// sess is the run session the turn is submitted to; nil when the model has
 	// no agent.
 	sess *agentrun.Session
-	// cp takes the pre-turn file checkpoint; nil when checkpoints are off.
-	cp *checkpointer
 	// synthetic marks a turn the TUI starts for a background subagent result:
-	// it is not a user turn, so it is neither checkpointed nor shown as input.
+	// it is not a user turn, so it is not shown as input.
 	synthetic bool
 	// record appends a stats record to the session's trajectory.
 	record statsFunc
@@ -381,7 +379,6 @@ func (m *model) agentRun() agentRunConfig {
 		sessionID: m.cfg.SessionID,
 		logger:    m.cfg.Logger,
 		sess:      m.runSession(),
-		cp:        m.checkpointer(),
 	}
 }
 
@@ -513,7 +510,7 @@ func (m *model) enqueuePrompt(text string, mentions []string) (tea.Model, tea.Cm
 // flag is cleared here rather than in submitPrompt so a queued turn always
 // starts unsteered, however it was reached.
 func (m *model) startNextPrompt() (tea.Model, tea.Cmd) {
-	if m.running || m.undo != nil || len(m.pendingPrompts) == 0 {
+	if m.running || len(m.pendingPrompts) == 0 {
 		return m, nil
 	}
 	next := m.pendingPrompts[0]
@@ -577,12 +574,6 @@ func (m *model) submit(text string, mentions []string, automatic bool) (tea.Mode
 		m.lastPrompt = text
 		m.lastMentions = append([]string(nil), mentions...)
 		m.lastPromptFailed = false
-	}
-
-	// After /undo the model's history still says the files were changed.
-	if m.pendingNote != "" {
-		promptText = m.pendingNote + "\n\n" + promptText
-		m.pendingNote = ""
 	}
 
 	return m, tea.Batch(m.startAgentLoop(promptText), matrixTickCmd())
@@ -666,15 +657,6 @@ func (m *model) runAgentLoop(ctx context.Context, prompt string, ch chan agentMs
 	span.SetAttributes(
 		otel.AttributeInt("prompt.length", len(prompt)),
 	)
-
-	// One file checkpoint per user turn, taken here so the walk of a large
-	// project never blocks the UI goroutine. A background result's turn is not a
-	// user turn. Notices (large files skipped, nested repos) ride the turn.
-	if !run.synthetic {
-		for _, n := range run.cp.takeRecorded(ctx, prompt, run.record) {
-			ch <- agentWarningMsg{text: n}
-		}
-	}
 
 	// Esc cancels now: stopping the session cancels the running input, its
 	// model call and its tools, and drops any queued steer.
