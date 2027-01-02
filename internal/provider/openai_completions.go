@@ -134,11 +134,14 @@ func oaiContentsToMessages(contents []*genai.Content, config *genai.GenerateCont
 		}
 		role := strings.TrimSpace(content.Role)
 		textParts, functionCalls := genaiSplitParts(content.Parts)
+		images := genaiImages(content.Parts)
 
 		switch {
 		case len(functionCalls) > 0 && genaiIsAssistantRole(role):
 			signatures := genaiThoughtSignatures(content.Parts)
 			messages = append(messages, oaiToolCallMessages(textParts, functionCalls, functionResponses, signatures)...)
+		case len(images) > 0 && !genaiIsAssistantRole(role):
+			messages = append(messages, oaiImageMessage(textParts, images))
 		case len(textParts) > 0:
 			messages = append(messages, oaiTextMessage(role, strings.Join(textParts, "\n")))
 		}
@@ -193,6 +196,18 @@ func oaiToolCallMessages(
 	messages := make([]openai.ChatCompletionMessageParamUnion, 0, 1+len(toolResponseMessages))
 	messages = append(messages, openai.ChatCompletionMessageParamUnion{OfAssistant: &asst})
 	return append(messages, toolResponseMessages...)
+}
+
+// oaiImageMessage renders a user turn carrying images as a multi-part message.
+func oaiImageMessage(textParts []string, images []*genai.Blob) openai.ChatCompletionMessageParamUnion {
+	parts := make([]openai.ChatCompletionContentPartUnionParam, 0, 1+len(images))
+	parts = append(parts, openai.TextContentPart(imageMessageText(textParts)))
+	for _, img := range images {
+		parts = append(parts, openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{
+			URL: imageDataURL(img),
+		}))
+	}
+	return openai.UserMessage(parts)
 }
 
 // oaiTextMessage renders a text-only turn as the assistant or user message its

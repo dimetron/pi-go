@@ -133,6 +133,8 @@ type message struct {
 	// poll's window instead of blanking for the seconds a poll takes, and
 	// matchToolResultCard treats it like an empty card when binding the result.
 	pendingRefresh bool
+	// preview is the thumbnail of the image a read_image call sent to the model.
+	preview *imagePreview
 	// Subagent event stream (for tool=="agent" or tool=="subagent").
 	agentID     string    // subagent ID for matching events
 	agentType   string    // subagent type (e.g. "task", "explore")
@@ -251,6 +253,9 @@ func (m *message) renderKey(width int, compactTools, hasSeparator, streamingPlac
 	}
 	if m.isNotice {
 		flags |= 1 << 8
+	}
+	if m.preview != nil {
+		flags |= 1 << 9
 	}
 	h = fnvInt(h, int(flags))
 	// Verbosity changes what a card renders even where CompactTools does not: Smart

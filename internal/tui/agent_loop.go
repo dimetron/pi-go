@@ -86,6 +86,7 @@ type agentToolResultMsg struct {
 	id      string // matches the agentToolCallMsg.id this answers
 	name    string
 	content string
+	preview *imagePreview // thumbnail for a read_image result, else nil
 }
 type agentDoneMsg struct{ err error }
 
@@ -676,7 +677,7 @@ func (m *model) runAgentLoop(ctx context.Context, prompt string, ch chan agentMs
 	})()
 
 	st := &turnRender{
-		m: m, ch: ch, log: log, provider: m.cfg.ProviderName, record: run.record,
+		m: m, ch: ch, log: log, provider: m.cfg.ProviderName, workDir: m.cfg.WorkDir, record: run.record,
 		grounded: map[string]bool{}, started: time.Now(), first: !run.synthetic,
 	}
 	st.pump(sess, events, gone)
@@ -688,6 +689,7 @@ type turnRender struct {
 	ch       chan agentMsg
 	log      *logger.Logger
 	provider string
+	workDir  string
 	record   statsFunc
 	// grounded keys the searches already shown: GroundingMetadata repeats on
 	// every streamed chunk of the response it grounds.
@@ -839,7 +841,11 @@ func (t *turnRender) part(ev *session.Event, part *genai.Part) {
 	if fr := part.FunctionResponse; fr != nil {
 		respJSON, _ := json.Marshal(fr.Response)
 		t.log.ToolResult(ev.Author, fr.Name, string(respJSON))
-		t.ch <- agentToolResultMsg{id: fr.ID, name: fr.Name, content: string(respJSON)}
+		msg := agentToolResultMsg{id: fr.ID, name: fr.Name, content: string(respJSON)}
+		if fr.Name == readImageTool {
+			msg.preview = loadImagePreview(t.provider, t.workDir, msg.content)
+		}
+		t.ch <- msg
 	}
 }
 
@@ -1153,6 +1159,7 @@ func (m *model) handleAgentToolResult(msg agentToolResultMsg) (tea.Model, tea.Cm
 	if i := matchToolResultCard(m.chatModel.Messages, msg.id, msg.name); i >= 0 {
 		m.chatModel.Messages[i].content = content
 		m.chatModel.Messages[i].pendingRefresh = false
+		m.chatModel.Messages[i].preview = msg.preview
 		// Bind the card to its background handle when the bash result carries
 		// one. The bash:start event that normally stamps agentID travels on a
 		// separate channel and can arrive before the card exists, dropping the

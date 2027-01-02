@@ -33,14 +33,14 @@ const readImageToolName = "read_image"
 // here survives into the next one:
 //
 //   - Providers whose adapter drops InlineData get a no-op callback. Reading
-//     the file would be pure waste there; see providerForwardsInlineImages.
+//     the file would be pure waste there; see ProviderForwardsInlineImages.
 //   - Only the most recent Content carrying read_image results is injected
 //     into, not every such Content in the history. Walking the whole history
 //     re-read and re-uploaded every screenshot the session had ever taken on
 //     every step. The trade is that only the latest image stays visible; an
 //     older one is still in context as its textual path + metadata.
 func BuildReadImageCallback(sb *tools.Sandbox, providerName string) llmagent.BeforeModelCallback {
-	if !providerForwardsInlineImages(providerName) {
+	if !ProviderForwardsInlineImages(providerName) {
 		return func(agent.Context, *model.LLMRequest) (*model.LLMResponse, error) {
 			return nil, nil
 		}

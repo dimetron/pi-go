@@ -713,6 +713,7 @@ func (t *ToolDisplayModel) renderRegularTool(msg message, dim lipgloss.Style, p 
 	if msg.content != "" {
 		b.WriteString(t.regularToolOutput(msg, dim, p))
 	}
+	writeGutterLines(&b, dim, renderImagePreview(msg.preview, t.contentWidth())...)
 	return b.String()
 }
 
@@ -821,6 +822,7 @@ var toolSummaryArgKey = map[string]string{
 	"read":            "file_path",
 	"write":           "file_path",
 	"edit":            "file_path",
+	readImageTool:     "file_path",
 	"bash":            "command",
 	"bash_wait":       "handle",
 	"bash_output":     "handle",
