@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 )
 
 // Server wraps a Client with higher-level LSP operations.
@@ -18,8 +19,13 @@ type Server struct {
 	client   *Client
 	language string
 	rootURI  string
-	opened   map[string]int // uri → version
-	mu       sync.Mutex
+	opened   map[string]int // uri → version the server has
+	mu       sync.Mutex     // guards opened
+
+	// docMu makes reading a document and sending it one step, so that versions
+	// reach the server in order. It is apart from mu because a send blocks
+	// when the server stops reading, and Close must still get through.
+	docMu sync.Mutex
 }
 
 // Diagnostics requests diagnostics for a file.
@@ -188,31 +194,46 @@ func (s *Server) CodeActions(ctx context.Context, file string, startLine, startC
 // didChange for a document that is not open, which would leave it answering
 // from the text it read at startup.
 func (s *Server) NotifyChange(file string, content string) error {
-	uri := fileURI(file)
-	s.mu.Lock()
-	ver := s.opened[uri] + 1
-	s.opened[uri] = ver
-	s.mu.Unlock()
-
-	if ver == 1 {
-		return s.notifyOpen(uri, content)
-	}
-	return s.client.Notify("textDocument/didChange", DidChangeTextDocumentParams{
-		TextDocument:   VersionedTextDocumentIdentifier{URI: uri, Version: ver},
-		ContentChanges: []TextDocumentContentChangeEvent{{Text: content}},
-	})
+	s.docMu.Lock()
+	defer s.docMu.Unlock()
+	return s.sendDocument(fileURI(file), content)
 }
 
-// notifyOpen sends didOpen for version 1 of a document.
-func (s *Server) notifyOpen(uri, content string) error {
-	return s.client.Notify("textDocument/didOpen", DidOpenTextDocumentParams{
-		TextDocument: TextDocumentItem{
-			URI:        uri,
-			LanguageID: s.language,
-			Version:    1,
-			Text:       content,
-		},
-	})
+// sendDocument sends the next version of a document: didOpen for the first,
+// didChange after that. The version counts only once it is sent. The caller
+// holds docMu.
+func (s *Server) sendDocument(uri, content string) error {
+	ver := s.version(uri) + 1
+	var err error
+	if ver == 1 {
+		err = s.client.Notify("textDocument/didOpen", DidOpenTextDocumentParams{
+			TextDocument: TextDocumentItem{
+				URI:        uri,
+				LanguageID: s.language,
+				Version:    ver,
+				Text:       content,
+			},
+		})
+	} else {
+		err = s.client.Notify("textDocument/didChange", DidChangeTextDocumentParams{
+			TextDocument:   VersionedTextDocumentIdentifier{URI: uri, Version: ver},
+			ContentChanges: []TextDocumentContentChangeEvent{{Text: content}},
+		})
+	}
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.opened[uri] = ver
+	s.mu.Unlock()
+	return nil
+}
+
+// version returns the version of a document the server has, 0 if none.
+func (s *Server) version(uri string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.opened[uri]
 }
 
 // Close sends didClose for all open files.
@@ -235,20 +256,17 @@ func (s *Server) Close() error {
 // ensureOpen sends didOpen for a file if not already opened.
 func (s *Server) ensureOpen(file string) error {
 	uri := fileURI(file)
-	s.mu.Lock()
-	if _, ok := s.opened[uri]; ok {
-		s.mu.Unlock()
+	s.docMu.Lock()
+	defer s.docMu.Unlock()
+	if s.version(uri) > 0 {
 		return nil
 	}
-	s.opened[uri] = 1
-	s.mu.Unlock()
-
 	content, err := os.ReadFile(file)
 	if err != nil {
 		return fmt.Errorf("reading file for didOpen: %w", err)
 	}
 
-	return s.notifyOpen(uri, string(content))
+	return s.sendDocument(uri, string(content))
 }
 
 // --- Manager ---
@@ -260,7 +278,8 @@ type ManagerConfig struct {
 
 	// AutoInstall installs a missing server the first time a file of its
 	// language is used, when the runtime that can install it is on PATH. It is
-	// off by default so that embedding the package never downloads anything.
+	// off by default so that embedding the package never downloads anything;
+	// uvx then runs ty only from its cache.
 	AutoInstall bool `json:"autoInstall,omitempty"`
 }
 
@@ -274,7 +293,7 @@ type Manager struct {
 	recipes     map[string]*recipe      // language → how to install its server
 	installs    map[string]error        // language → ErrInstalling or the failure
 	verified    map[string]bool         // language → recipe.present has passed
-	installer   *installer              // nil when automatic installs are off
+	installer   *installer
 	mu          sync.Mutex
 }
 
@@ -299,16 +318,31 @@ func NewManager(cfg *ManagerConfig) *Manager {
 
 	// Check which servers are installed.
 	root := installRoot()
+	install := cfg != nil && autoInstallAllowed(cfg.AutoInstall) && root != ""
 	available := make(map[string]bool, len(langs))
+	verified := make(map[string]bool)
 	for name, lcfg := range langs {
+		r := recipes[name]
+		// A server that is installed by itself wins over a command that would
+		// download it.
+		if r != nil && lcfg.Command != r.server {
+			if p := resolveCommand(r.server); p != "" {
+				langs[name] = r.configFor(lcfg, p)
+				available[name], verified[name] = true, true
+				continue
+			}
+		}
 		cmd := resolveCommand(lcfg.Command)
 		if cmd != "" {
 			lcfg.Command = cmd
+			if r != nil && !install {
+				lcfg.Args = slices.Concat(r.offline, lcfg.Args)
+			}
 			available[name] = true
 			continue
 		}
 		// Use one that pi installed earlier.
-		if r := recipes[name]; r != nil {
+		if r != nil {
 			if p := r.installed(root); p != "" {
 				langs[name] = r.configFor(lcfg, p)
 				available[name] = true
@@ -316,19 +350,16 @@ func NewManager(cfg *ManagerConfig) *Manager {
 		}
 	}
 
-	m := &Manager{
+	return &Manager{
 		languages:   langs,
 		servers:     make(map[string]*Server),
 		diagnostics: make(map[string][]Diagnostic),
 		available:   available,
 		recipes:     recipes,
 		installs:    make(map[string]error),
-		verified:    make(map[string]bool),
+		verified:    verified,
+		installer:   newInstaller(root, install),
 	}
-	if cfg != nil && autoInstallAllowed(cfg.AutoInstall) && root != "" {
-		m.installer = newInstaller(root)
-	}
-	return m
 }
 
 // ServerFor returns a Server for the given file, starting one if needed.
@@ -385,42 +416,76 @@ func (m *Manager) ServerFor(filePath string) (*Server, error) {
 
 // ensureInstalled returns the configuration to start lang's server with. When
 // the server is missing it starts an install, if it can, and returns an error
-// either way.
+// either way. It never waits longer than presentWait.
 func (m *Manager) ensureInstalled(lang string) (*LanguageConfig, error) {
 	m.mu.Lock()
-	lcfg, available := m.languages[lang], m.available[lang]
-	r, verified := m.recipes[lang], m.verified[lang]
+	lcfg, r := m.languages[lang], m.recipes[lang]
+	err, available := m.installs[lang], m.available[lang]
+	if err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
+	if available && (r == nil || r.present == nil || m.verified[lang]) {
+		m.mu.Unlock()
+		return lcfg, nil
+	}
+	if (m.installer != nil && m.installer.ctx.Err() != nil) || (!available && !m.canInstall(r)) {
+		m.mu.Unlock()
+		return nil, notFoundError(lang, lcfg.Command)
+	}
+	err = fmt.Errorf("%w: %s, try again in a minute", ErrInstalling, r.label())
+	m.installs[lang] = err
+	m.installer.wg.Add(1)
 	m.mu.Unlock()
 
-	if available {
-		if m.installer == nil || r == nil || r.present == nil || verified {
-			return lcfg, nil
-		}
-		if r.present(m.installer.ctx, lcfg.Command) {
-			m.mu.Lock()
-			m.verified[lang] = true
-			m.mu.Unlock()
-			return lcfg, nil
-		}
+	if !available {
+		go m.runInstall(lang, r)
+		return nil, err
 	}
 
+	// The command is there, but it may be only a stand-in for the server.
+	checked := make(chan struct{})
+	go m.checkPresent(lang, r, lcfg.Command, checked)
+	select {
+	case <-checked:
+	case <-time.After(presentWait):
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.installs[lang]; err != nil {
 		return nil, err
 	}
-	if m.verified[lang] || (!available && m.available[lang]) {
-		// An install finished since the first look.
-		return m.languages[lang], nil
+	return m.languages[lang], nil
+}
+
+func (m *Manager) canInstall(r *recipe) bool {
+	return m.installer != nil && m.installer.enabled && r != nil && r.runtimeAvailable()
+}
+
+func notFoundError(lang, command string) error {
+	return fmt.Errorf("%s not found in PATH (install with: %s)", command, installHint(lang))
+}
+
+// checkPresent runs the recipe's check, closes checked once the answer is
+// recorded, and installs the server if it is not there.
+func (m *Manager) checkPresent(lang string, r *recipe, command string, checked chan<- struct{}) {
+	present := r.present(m.installer.ctx, command)
+	install := !present && m.canInstall(r)
+	m.mu.Lock()
+	switch {
+	case present:
+		m.verified[lang] = true
+		delete(m.installs, lang)
+	case !install:
+		m.installs[lang] = notFoundError(lang, r.server)
 	}
-	if m.installer == nil || r == nil || m.installer.ctx.Err() != nil || !r.runtimeAvailable() {
-		return nil, fmt.Errorf("%s not found in PATH (install with: %s)", lcfg.Command, installHint(lang))
+	m.mu.Unlock()
+	close(checked)
+	if install {
+		m.runInstall(lang, r)
+		return
 	}
-	err := fmt.Errorf("%w: %s, try again in a minute", ErrInstalling, r.label())
-	m.installs[lang] = err
-	m.installer.wg.Add(1)
-	go m.runInstall(lang, r)
-	return nil, err
+	m.installer.wg.Done()
 }
 
 // runInstall installs lang's server and makes it available.
@@ -428,7 +493,9 @@ func (m *Manager) runInstall(lang string, r *recipe) {
 	in := m.installer
 	defer in.wg.Done()
 
-	in.notify("installing %s for %s files; this happens once", r.label(), lang)
+	if in.ctx.Err() == nil {
+		in.notify("installing %s for %s files; this happens once", r.label(), lang)
+	}
 	command, err := in.install(r)
 	if err != nil {
 		m.mu.Lock()
@@ -442,7 +509,13 @@ func (m *Manager) runInstall(lang string, r *recipe) {
 	}
 
 	m.mu.Lock()
-	m.languages[lang] = r.configFor(m.languages[lang], command)
+	if r.provides != "" {
+		c := *m.languages[lang]
+		c.Command = command
+		m.languages[lang] = &c
+	} else {
+		m.languages[lang] = r.configFor(m.languages[lang], command)
+	}
 	m.available[lang] = true
 	m.verified[lang] = true
 	delete(m.installs, lang)
@@ -498,11 +571,8 @@ func (m *Manager) AnyUsable() bool {
 	if m.AnyAvailable() {
 		return true
 	}
-	if m.installer == nil {
-		return false
-	}
 	for _, r := range m.recipes {
-		if r.runtimeAvailable() {
+		if m.canInstall(r) {
 			return true
 		}
 	}

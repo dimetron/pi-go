@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -277,7 +278,7 @@ func TestAutoInstall_OffUnlessAskedFor(t *testing.T) {
 			t.Setenv(EnvAutoInstall, tt.env)
 			mgr := NewManager(tt.cfg)
 			t.Cleanup(mgr.Shutdown)
-			if got := mgr.installer != nil; got != tt.want {
+			if got := mgr.installer.enabled; got != tt.want {
 				t.Errorf("installs enabled = %v, want %v", got, tt.want)
 			}
 		})
@@ -358,24 +359,38 @@ func TestRealInstalls(t *testing.T) {
 	if os.Getenv(realInstallEnv) != "1" {
 		t.Skipf("set %s=1 to download the language servers", realInstallEnv)
 	}
-	for lang, files := range map[string]map[string]string{
+	files := map[string]map[string]string{
 		"go":         {"go.mod": "module x\n\ngo 1.24\n", "a.go": "package x\n\nvar A int = \"text\"\n"},
 		"typescript": {"tsconfig.json": "{}", "a.ts": "export const a: number = 'text';\n"},
 		"python":     {"pyproject.toml": "", "a.py": "a: int = 'text'\n"},
+	}
+	for _, tt := range []struct {
+		name, lang string
+		only       []string // the commands on PATH; empty leaves PATH alone
+	}{
+		{"go", "go", nil},
+		{"typescript with bun", "typescript", []string{"bun", "node"}},
+		{"typescript with bun and no node", "typescript", []string{"bun"}},
+		{"typescript with npx", "typescript", []string{"npx", "node"}},
+		{"typescript with npm", "typescript", []string{"npm", "node"}},
+		{"python with pip", "python", []string{"python3"}},
 	} {
-		t.Run(lang, func(t *testing.T) {
+		lang, files := tt.lang, files[tt.lang]
+		t.Run(tt.name, func(t *testing.T) {
+			if len(tt.only) > 0 {
+				limitPath(t, tt.only)
+			}
 			r := defaultRecipes()[lang]
 			if !r.runtimeAvailable() {
 				t.Skipf("no %v", r.runtimes)
 			}
-			in := newInstaller(t.TempDir())
+			in := newInstaller(t.TempDir(), true)
 			start := time.Now()
 			bin, err := in.install(r)
 			if err != nil {
 				t.Fatal(err)
 			}
-			out, _ := exec.Command(bin, r.check...).CombinedOutput()
-			t.Logf("%s in %v: %s", bin, time.Since(start).Round(time.Millisecond), lastLines(string(out), 2))
+			t.Logf("%s in %v", bin, time.Since(start).Round(time.Millisecond))
 
 			mgr := NewManager(&ManagerConfig{Languages: map[string]*LanguageConfig{
 				lang: r.configFor(DefaultLanguages()[lang], bin),
@@ -409,5 +424,197 @@ func TestRealInstalls(t *testing.T) {
 			}
 			t.Error("the installed server reported no type error within 30 s")
 		})
+	}
+}
+
+// limitPath leaves only the named commands on PATH, next to the system's own.
+func limitPath(t *testing.T, commands []string) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, c := range commands {
+		p, err := exec.LookPath(c)
+		if err != nil {
+			t.Skipf("no %s", c)
+		}
+		if err := os.Symlink(p, filepath.Join(dir, c)); err != nil {
+			t.Skip(err)
+		}
+	}
+	t.Setenv("PATH", strings.Join([]string{dir, "/usr/bin", "/bin"}, string(os.PathListSeparator)))
+}
+
+// fakePath makes the named commands the only ones on PATH.
+func fakePath(t *testing.T, commands ...string) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, c := range commands {
+		testenv.FakeBinary(t, dir, c)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("GOPATH", "")
+	t.Setenv("GOROOT", "")
+}
+
+func TestTypescriptRecipe_PrefersBunThenNpxThenNpm(t *testing.T) {
+	for _, tt := range []struct {
+		onPath       []string
+		tool, launch string
+	}{
+		{[]string{"node", "npm", "npx", "bun"}, "bun", "node"},
+		{[]string{"bun"}, "bun", "bun"},
+		{[]string{"node", "npm", "npx"}, "npx", "node"},
+		{[]string{"node", "npm"}, "npm", "node"},
+	} {
+		t.Run(strings.Join(tt.onPath, "+"), func(t *testing.T) {
+			fakePath(t, tt.onPath...)
+			r := defaultRecipes()["typescript"]
+			if got := r.command("stage")[0]; got != tt.tool || r.launch[0] != tt.launch || !r.runtimeAvailable() {
+				t.Errorf("installs with %s and runs on %v (available %v), want %s and %s",
+					got, r.launch, r.runtimeAvailable(), tt.tool, tt.launch)
+			}
+		})
+	}
+	t.Run("npm without node", func(t *testing.T) {
+		fakePath(t, "npm", "npx")
+		if defaultRecipes()["typescript"].runtimeAvailable() {
+			t.Error("nothing could run the server")
+		}
+	})
+}
+
+// A server installed by one tool is used when another is preferred later.
+func TestTypescriptRecipe_FindsEveryLayout(t *testing.T) {
+	script := filepath.Join("node_modules", "typescript-language-server", "lib", "cli.mjs")
+	for _, layout := range []string{script, filepath.Join("_npx", "0a1b", script)} {
+		home := t.TempDir()
+		testenv.SetHome(t, home)
+		fakePath(t, "bun")
+		bin := filepath.Join(home, ".pi-go", "lsp", defaultRecipes()["typescript"].dir(), layout)
+		if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(bin, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mgr := NewManager(nil)
+		t.Cleanup(mgr.Shutdown)
+		c := mgr.Languages()["typescript"]
+		if got := strings.Join(c.Args, " "); !mgr.Available("typescript") || got != "--bun "+bin+" --stdio" {
+			t.Errorf("%s: available=%v, runs %s %s", layout, mgr.Available("typescript"), c.Command, got)
+		}
+	}
+}
+
+// uvx downloads ty by itself, so turning installs off has to reach it too.
+func TestNewManager_InstallsOffKeepsUvxOffline(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	fakePath(t, "uvx")
+	for _, on := range []bool{false, true} {
+		mgr := NewManager(&ManagerConfig{AutoInstall: on})
+		t.Cleanup(mgr.Shutdown)
+		want := "ty server"
+		if !on {
+			want = "--offline ty server"
+		}
+		if got := strings.Join(mgr.Languages()["python"].Args, " "); got != want {
+			t.Errorf("installs %v: uvx %s, want uvx %s", on, got, want)
+		}
+	}
+}
+
+func TestNewManager_StandaloneTyWins(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	for _, others := range [][]string{{"python3"}, {"uvx"}} {
+		fakePath(t, append(others, "ty")...)
+		mgr := NewManager(&ManagerConfig{AutoInstall: true})
+		t.Cleanup(mgr.Shutdown)
+		c, err := mgr.ensureInstalled("python")
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := strings.TrimSuffix(filepath.Base(c.Command), filepath.Ext(c.Command))
+		if name != "ty" || len(c.Args) != 1 || c.Args[0] != "server" {
+			t.Errorf("next to %v: runs %s %v, want ty server", others, c.Command, c.Args)
+		}
+	}
+}
+
+// The check for a stand-in can hang. It must not hold up edits or run twice.
+func TestPresentCheck_RunsOnceInTheBackground(t *testing.T) {
+	mgr, n, _ := fakeInstallManager(t, "ok")
+	var checks atomic.Int32
+	release := make(chan struct{})
+	mgr.available["strict"] = true
+	mgr.recipes["strict"].present = func(context.Context, string) bool {
+		checks.Add(1)
+		<-release
+		return true
+	}
+	start := time.Now()
+	for range 3 {
+		if _, err := mgr.ensureInstalled("strict"); !errors.Is(err, ErrInstalling) {
+			t.Fatalf("during the check: %v, want ErrInstalling", err)
+		}
+	}
+	if d := time.Since(start); d > 10*presentWait {
+		t.Errorf("three calls took %v", d)
+	}
+	close(release)
+	mgr.installer.wg.Wait()
+	if _, err := mgr.ensureInstalled("strict"); err != nil {
+		t.Errorf("after the check: %v", err)
+	}
+	if got := checks.Load(); got != 1 || len(n.msgs) != 0 {
+		t.Errorf("%d checks and notices %q, want one check and none", got, n.msgs)
+	}
+}
+
+func TestPresentCheck_AbsentWithInstallsOff(t *testing.T) {
+	mgr, n, _ := fakeInstallManager(t, "ok")
+	mgr.installer.enabled = false
+	mgr.available["strict"] = true
+	mgr.recipes["strict"].present = func(context.Context, string) bool { return false }
+	for range 2 {
+		_, err := mgr.ensureInstalled("strict")
+		if err == nil || errors.Is(err, ErrInstalling) || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("ensureInstalled: %v, want not found", err)
+		}
+	}
+	if len(n.msgs) != 0 {
+		t.Errorf("unexpected notices: %q", n.msgs)
+	}
+}
+
+// TestRealUvxDownload checks the same for ty under uvx, with an empty uv cache:
+// nothing is downloaded with installs off, and in the background with them on.
+func TestRealUvxDownload(t *testing.T) {
+	if os.Getenv(realInstallEnv) != "1" {
+		t.Skipf("set %s=1 to download the language servers", realInstallEnv)
+	}
+	if !onPath("uvx") || resolveCommand("ty") != "" {
+		t.Skip("needs uvx, and no ty of its own")
+	}
+	testenv.SetHome(t, t.TempDir())
+	t.Setenv("UV_CACHE_DIR", t.TempDir())
+	t.Setenv(EnvAutoInstall, "")
+
+	off := NewManager(nil)
+	t.Cleanup(off.Shutdown)
+	if _, err := off.ServerFor("a.py"); err == nil || errors.Is(err, ErrInstalling) {
+		t.Fatalf("installs off: %v, want not found", err)
+	}
+	on := NewManager(&ManagerConfig{AutoInstall: true})
+	t.Cleanup(on.Shutdown)
+	if _, err := on.ServerFor("a.py"); !errors.Is(err, ErrInstalling) {
+		t.Fatalf("installs on: %v, want ErrInstalling", err)
+	}
+	on.installer.wg.Wait()
+	if _, err := on.ServerFor("a.py"); err != nil {
+		t.Fatalf("after the download: %v", err)
+	}
+	off = NewManager(nil)
+	t.Cleanup(off.Shutdown)
+	if _, err := off.ServerFor("a.py"); err != nil {
+		t.Fatalf("installs off, ty in the cache: %v", err)
 	}
 }

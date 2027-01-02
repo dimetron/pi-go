@@ -36,6 +36,9 @@ const (
 	// shutdownGrace is how long Shutdown waits for a canceled install to
 	// remove its staging directory.
 	shutdownGrace = 3 * time.Second
+	// presentWait is how long a caller waits for recipe.present before it
+	// carries on without the server. The check goes on in the background.
+	presentWait = 500 * time.Millisecond
 	// stagingPrefix names directories of installs that are still running.
 	stagingPrefix = ".staging-"
 )
@@ -58,23 +61,35 @@ type recipe struct {
 	// runtimes are the commands the install needs, all of them on PATH.
 	runtimes []string
 
+	// files are written to the staging directory before the install.
+	files map[string]string
 	// command is the installer's command line; stage is the directory to fill.
 	command func(stage string) []string
 	// env holds additions to the installer's environment.
 	env func(stage string) []string
 
-	// binaries are the places, below the install directory, where the server
-	// may end up. Empty means the runtime keeps the server itself and it is
-	// found the way any installed server is.
+	// discard names files in the staging directory that the server does not
+	// need, such as a download cache.
+	discard []string
+
+	// binaries are patterns for the places, below the install directory, where
+	// the server may end up. Empty means the runtime keeps the server itself,
+	// and provides is the command that runs it.
 	binaries []string
+	provides string
+	// launch is the interpreter the binary is run with, and its arguments.
+	launch []string
 	// args replace the configured arguments of an installed server.
 	args []string
 	// check is run against the new binary, to catch one that cannot start.
 	check []string
 
 	// present reports whether a command found on PATH is really there.
-	// Nil means it always is.
+	// Nil means it always is. It can be slow, so it runs in the background.
 	present func(ctx context.Context, command string) bool
+	// offline goes before the configured arguments when installs are off, for a
+	// command that would otherwise download the server by itself.
+	offline []string
 }
 
 // dir is the name of the recipe's install directory. It carries the version,
@@ -85,22 +100,13 @@ func (r *recipe) label() string { return strings.TrimSpace(r.server + " " + r.ve
 
 // runtimeAvailable reports whether every command the install needs is on PATH.
 func (r *recipe) runtimeAvailable() bool {
-	for _, c := range r.runtimes {
-		if _, err := exec.LookPath(c); err != nil {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(r.runtimes, func(c string) bool { return !onPath(c) })
 }
 
-// defaultRecipes returns the install recipes for the built-in languages. Java
-// has none: jdtls is not published through a package manager that comes with
-// the JDK.
+// defaultRecipes returns the install recipes for the built-in languages, using
+// the tools that are on PATH now. Java has none: jdtls is not published through
+// a package manager that comes with the JDK.
 func defaultRecipes() map[string]*recipe {
-	python := "python3"
-	if runtime.GOOS == "windows" {
-		python = "python"
-	}
 	return map[string]*recipe{
 		"go": {
 			server:   "gopls",
@@ -117,63 +123,124 @@ func defaultRecipes() map[string]*recipe {
 			binaries: []string{"gopls", "gopls.exe"},
 			check:    []string{"version"},
 		},
-		"typescript": {
-			server:   "typescript-language-server",
-			version:  tsServerVersion,
-			runtimes: []string{"node", "npm"},
-			command: func(stage string) []string {
-				return []string{
-					"npm", "install", "--prefix", stage,
-					"--ignore-scripts", "--no-audit", "--no-fund",
-					"typescript-language-server@" + tsServerVersion,
-					"typescript@" + typescriptVersion,
-				}
-			},
-			binaries: windowsFirst(
-				filepath.Join("node_modules", ".bin", "typescript-language-server.cmd"),
-				filepath.Join("node_modules", ".bin", "typescript-language-server"),
-			),
-			args:  []string{"--stdio"},
-			check: []string{"--version"},
-		},
-		// Only reached without uv: the built-in configuration runs ty through
-		// uvx, which downloads it by itself.
-		"python": {
-			server:   "ty",
-			version:  tyVersion,
-			runtimes: []string{python},
-			command: func(stage string) []string {
-				return []string{
-					python, "-m", "pip", "install", "--target", stage,
-					"--only-binary", ":all:", "--disable-pip-version-check",
-					"ty==" + tyVersion,
-				}
-			},
-			binaries: []string{
-				filepath.Join("bin", "ty"), filepath.Join("bin", "ty.exe"),
-				filepath.Join("Scripts", "ty.exe"),
-			},
-			args:  []string{"server"},
-			check: []string{"--version"},
-		},
+		"typescript": typescriptRecipe(),
+		"python":     pythonRecipe(),
 		"rust": {
 			server:   "rust-analyzer",
 			runtimes: []string{"rustup"},
 			command: func(string) []string {
 				return []string{"rustup", "component", "add", "rust-analyzer"}
 			},
-			present: rustAnalyzerPresent,
+			provides: "rust-analyzer",
+			present:  rustAnalyzerPresent,
 		},
 	}
 }
 
-// windowsFirst returns the Windows name alone on Windows and the other one
-// elsewhere. npm writes both files on Windows, and only the .cmd one runs.
-func windowsFirst(windows, other string) []string {
-	if runtime.GOOS == "windows" {
-		return []string{windows}
+// typescriptRecipe installs with bun, else npx, else npm. All three leave the
+// same files, so a server one of them installed is found whichever is on PATH
+// later. It runs on Node, which it is written for, or on bun without Node.
+func typescriptRecipe() *recipe {
+	const (
+		server     = "typescript-language-server"
+		serverPkg  = server + "@" + tsServerVersion
+		typescript = "typescript@" + typescriptVersion
+	)
+	// The script rather than the launcher in .bin, whose name depends on the
+	// tool and the platform.
+	script := filepath.Join("node_modules", server, "lib", "cli.mjs")
+	r := &recipe{
+		server:   server,
+		version:  tsServerVersion,
+		binaries: []string{script, filepath.Join("_npx", "*", script)},
+		launch:   []string{"node"},
+		args:     []string{"--stdio"},
+		check:    []string{"--version"},
 	}
-	return []string{other}
+	if !onPath("node") && onPath("bun") {
+		r.launch = []string{"bun", "--bun"}
+	}
+	// Without a package.json of its own, the install would go to the nearest
+	// directory above that has one.
+	ownPackage := map[string]string{"package.json": "{}\n"}
+	switch {
+	case onPath("bun"):
+		r.runtimes = []string{"bun"}
+		r.files = ownPackage
+		r.command = func(string) []string {
+			return []string{"bun", "add", "--ignore-scripts", "--exact", serverPkg, typescript}
+		}
+	case onPath("npx"):
+		r.runtimes = []string{"node", "npx"}
+		r.files = ownPackage
+		r.command = func(stage string) []string {
+			// npx installs into its cache, so the cache goes in the stage.
+			return []string{
+				"npx", "--yes", "--cache", stage, "--ignore-scripts",
+				"-p", serverPkg, "-p", typescript, server, "--version",
+			}
+		}
+		r.discard = []string{"_cacache", "_logs"}
+	default:
+		r.runtimes = []string{"node", "npm"}
+		r.command = func(stage string) []string {
+			return []string{
+				"npm", "install", "--prefix", stage,
+				"--ignore-scripts", "--no-audit", "--no-fund", serverPkg, typescript,
+			}
+		}
+	}
+	return r
+}
+
+// pythonRecipe has uvx fetch ty into uv's own cache, or installs it with pip
+// when uv is missing.
+func pythonRecipe() *recipe {
+	if onPath("uvx") {
+		return &recipe{
+			server:   "ty",
+			runtimes: []string{"uvx"},
+			command:  func(string) []string { return []string{"uvx", "ty", "--version"} },
+			provides: "uvx",
+			args:     []string{"server"},
+			present:  uvxHasTy,
+			offline:  []string{"--offline"},
+		}
+	}
+	python := "python3"
+	if runtime.GOOS == "windows" {
+		python = "python"
+	}
+	return &recipe{
+		server:   "ty",
+		version:  tyVersion,
+		runtimes: []string{python},
+		command: func(stage string) []string {
+			return []string{
+				python, "-m", "pip", "install", "--target", stage,
+				"--only-binary", ":all:", "--disable-pip-version-check",
+				"ty==" + tyVersion,
+			}
+		},
+		binaries: []string{
+			filepath.Join("bin", "ty"), filepath.Join("bin", "ty.exe"),
+			filepath.Join("Scripts", "ty.exe"),
+		},
+		args:  []string{"server"},
+		check: []string{"--version"},
+	}
+}
+
+func onPath(command string) bool {
+	_, err := exec.LookPath(command)
+	return err == nil
+}
+
+// uvxHasTy reports whether uvx can run ty without downloading it.
+func uvxHasTy(ctx context.Context, uvx string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, uvx, "--offline", "ty", "--version").Run() == nil
 }
 
 // rustAnalyzerPresent tells a real rust-analyzer from the stand-in rustup
@@ -201,17 +268,18 @@ func sameBinary(a, b string) bool {
 
 // installer runs recipes in the background, each at most once per process.
 type installer struct {
-	root   string // parent of the install directories
-	notify func(format string, args ...any)
+	enabled bool   // false means check what is there, but install nothing
+	root    string // parent of the install directories
+	notify  func(format string, args ...any)
 
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
 
-func newInstaller(root string) *installer {
+func newInstaller(root string, enabled bool) *installer {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &installer{root: root, notify: warnf, ctx: ctx, cancel: cancel}
+	return &installer{enabled: enabled, root: root, notify: warnf, ctx: ctx, cancel: cancel}
 }
 
 // installRoot is where pi keeps the servers it installed, or "" without a home
@@ -235,7 +303,7 @@ func autoInstallAllowed(configured bool) bool {
 
 // installed returns the recipe's server below root, or "".
 func (r *recipe) installed(root string) string {
-	if root == "" || len(r.binaries) == 0 {
+	if root == "" || len(r.launch) > 0 && !onPath(r.launch[0]) {
 		return ""
 	}
 	return r.binaryIn(filepath.Join(root, r.dir()))
@@ -243,9 +311,11 @@ func (r *recipe) installed(root string) string {
 
 func (r *recipe) binaryIn(dir string) string {
 	for _, b := range r.binaries {
-		p := filepath.Join(dir, b)
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			return p
+		matches, _ := filepath.Glob(filepath.Join(dir, b))
+		for _, p := range matches {
+			if info, err := os.Stat(p); err == nil && !info.IsDir() {
+				return p
+			}
 		}
 	}
 	return ""
@@ -254,9 +324,13 @@ func (r *recipe) binaryIn(dir string) string {
 // configFor returns a copy of base that runs the installed server.
 func (r *recipe) configFor(base *LanguageConfig, command string) *LanguageConfig {
 	c := *base
-	c.Command = command
+	argv := append(slices.Clone(r.launch), command)
+	c.Command = argv[0]
+	if p := resolveCommand(argv[0]); p != "" {
+		c.Command = p
+	}
 	if r.args != nil {
-		c.Args = slices.Clone(r.args)
+		c.Args = append(argv[1:], r.args...)
 	}
 	return &c
 }
@@ -275,10 +349,10 @@ func (in *installer) install(r *recipe) (string, error) {
 		if err := runStep(ctx, "", nil, r.command("")); err != nil {
 			return "", err
 		}
-		if p := resolveCommand(r.server); p != "" {
+		if p := resolveCommand(r.provides); p != "" {
 			return p, nil
 		}
-		return "", fmt.Errorf("%s is still not on PATH after the install", r.server)
+		return "", fmt.Errorf("%s is still not on PATH after the install", r.provides)
 	}
 
 	if err := os.MkdirAll(in.root, 0o755); err != nil {
@@ -291,6 +365,11 @@ func (in *installer) install(r *recipe) (string, error) {
 	}
 	defer func() { _ = os.RemoveAll(stage) }()
 
+	for name, text := range r.files {
+		if err := os.WriteFile(filepath.Join(stage, name), []byte(text), 0o644); err != nil {
+			return "", err
+		}
+	}
 	var env []string
 	if r.env != nil {
 		env = r.env(stage)
@@ -305,9 +384,13 @@ func (in *installer) install(r *recipe) (string, error) {
 		return "", fmt.Errorf("the install finished without producing %s", r.server)
 	}
 	if len(r.check) > 0 {
-		if err := runStep(ctx, stage, nil, append([]string{bin}, r.check...)); err != nil {
+		if err := runStep(ctx, stage, nil, slices.Concat(r.launch, []string{bin}, r.check)); err != nil {
 			return "", fmt.Errorf("the installed server does not start: %w", err)
 		}
+	}
+
+	for _, name := range r.discard {
+		_ = os.RemoveAll(filepath.Join(stage, name))
 	}
 
 	final := filepath.Join(in.root, r.dir())

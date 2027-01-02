@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -122,5 +123,56 @@ func TestAfterEditHook_FileNotOpenedBefore(t *testing.T) {
 		if _, got := res["lsp_diagnostics"]; got != step.want {
 			t.Errorf("after writing %q: lsp_diagnostics present = %v, want %v", step.text, got, step.want)
 		}
+	}
+}
+
+// frameRecorder is a server's stdin that records the document versions sent.
+type frameRecorder struct {
+	mu       sync.Mutex
+	versions []int
+}
+
+func (f *frameRecorder) Write(b []byte) (int, error) {
+	if i := bytes.IndexByte(b, '{'); i >= 0 {
+		var m struct {
+			Params struct{ TextDocument struct{ Version int } }
+		}
+		if json.Unmarshal(b[i:], &m) == nil {
+			f.mu.Lock()
+			f.versions = append(f.versions, m.Params.TextDocument.Version)
+			f.mu.Unlock()
+		}
+	}
+	return len(b), nil
+}
+
+func (f *frameRecorder) Close() error { return nil }
+
+// A server drops a change for a version older than the one it has, so versions
+// must arrive in order, the one of didOpen first.
+func TestServer_VersionsArriveInOrder(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "a.strict")
+	rec := &frameRecorder{}
+	s := &Server{client: &Client{stdin: rec}, opened: map[string]int{}}
+
+	if err := s.ensureOpen(file); err == nil {
+		t.Fatal("opened a file that does not exist")
+	}
+	if err := os.WriteFile(file, []byte("text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Go(func() { _ = s.ensureOpen(file) })
+		wg.Go(func() { _ = s.NotifyChange(file, "text") })
+	}
+	wg.Wait()
+	for i, v := range rec.versions {
+		if v != i+1 {
+			t.Fatalf("versions sent: %v", rec.versions)
+		}
+	}
+	if len(rec.versions) < 50 {
+		t.Errorf("only %d messages sent", len(rec.versions))
 	}
 }
