@@ -371,8 +371,25 @@ func oaiAppendResponsesItems(
 			items = append(items, out)
 		}
 	}
+	if images := genaiImages(content.Parts); len(images) > 0 && role != responses.EasyInputMessageRoleAssistant {
+		items = append(items, oaiResponsesImageMessage(textParts, images))
+		return items
+	}
 	flushText()
 	return items
+}
+
+// oaiResponsesImageMessage renders a user turn carrying images. textParts is
+// the text not yet flushed, which travels in the same message.
+func oaiResponsesImageMessage(textParts []string, images []*genai.Blob) responses.ResponseInputItemUnionParam {
+	parts := make(responses.ResponseInputMessageContentListParam, 0, 1+len(images))
+	parts = append(parts, responses.ResponseInputContentParamOfInputText(imageMessageText(textParts)))
+	for _, img := range images {
+		part := responses.ResponseInputContentParamOfInputImage(responses.ResponseInputImageDetailAuto)
+		part.OfInputImage.ImageURL = param.NewOpt(imageDataURL(img))
+		parts = append(parts, part)
+	}
+	return responses.ResponseInputItemParamOfMessage(parts, responses.EasyInputMessageRoleUser)
 }
 
 func oaiResponsesRole(role string) responses.EasyInputMessageRole {

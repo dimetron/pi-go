@@ -173,6 +173,12 @@ func (m *ollamaModel) Name() string { return m.modelName }
 func (m *ollamaModel) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m *ollamaModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
+	return generateWithImageFallback(ctx, req, func(req *model.LLMRequest) iter.Seq2[*model.LLMResponse, error] {
+		return m.generate(ctx, req, stream)
+	})
+}
+
+func (m *ollamaModel) generate(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		chatReq := m.buildChatRequest(req)
 
@@ -441,10 +447,13 @@ func ollamaContentsToMessages(contents []*genai.Content, config *genai.GenerateC
 		}
 
 		textParts, functionCalls := genaiSplitParts(content.Parts)
+		images := genaiImages(content.Parts)
 
 		switch {
 		case len(functionCalls) > 0 && genaiIsAssistantRole(role):
 			messages = append(messages, ollamaToolCallMessages(textParts, functionCalls, functionResponses)...)
+		case len(images) > 0 && !genaiIsAssistantRole(role):
+			messages = append(messages, ollamaImageMessage(textParts, images))
 		case len(textParts) > 0:
 			messages = append(messages, ollamaTextMessage(role, strings.Join(textParts, "\n")))
 		}
@@ -521,6 +530,16 @@ func ollamaTextMessage(role, text string) ollamaapi.Message {
 		Role:    msgRole,
 		Content: text,
 	}
+}
+
+// ollamaImageMessage renders a user turn carrying images. Ollama takes the raw
+// bytes; the API client base64-encodes them.
+func ollamaImageMessage(textParts []string, images []*genai.Blob) ollamaapi.Message {
+	msg := ollamaapi.Message{Role: "user", Content: imageMessageText(textParts)}
+	for _, img := range images {
+		msg.Images = append(msg.Images, img.Data)
+	}
+	return msg
 }
 
 // ollamaGenaiToolsToOllama converts genai tools to Ollama native tool format.

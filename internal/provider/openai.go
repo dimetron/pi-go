@@ -227,11 +227,12 @@ func (m *openaiModel) GenerateContent(ctx context.Context, req *model.LLMRequest
 		modelName = m.modelName
 	}
 
-	mode := m.endpointMode()
-	if mode == "responses" || modelNeedsResponses(modelName) {
-		return m.generateResponses(ctx, req, modelName, stream)
-	}
-	return m.generateChat(ctx, req, modelName, stream)
+	return generateWithImageFallback(ctx, req, func(req *model.LLMRequest) iter.Seq2[*model.LLMResponse, error] {
+		if m.endpointMode() == "responses" || modelNeedsResponses(modelName) {
+			return m.generateResponses(ctx, req, modelName, stream)
+		}
+		return m.generateChat(ctx, req, modelName, stream)
+	})
 }
 
 // oaiFinishReasonToGenai maps finish reasons to genai.FinishReason.

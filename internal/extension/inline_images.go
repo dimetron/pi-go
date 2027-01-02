@@ -1,22 +1,30 @@
 package extension
 
 // providerForwardsInlineImages reports whether the model adapter behind a
-// provider puts genai InlineData parts on the wire.
+// provider puts genai InlineData image parts on the wire.
 //
-// Only the Gemini path does: provider.NewGemini returns ADK's native gemini
-// model, which hands genai.Content to the SDK unchanged. Every other provider
-// goes through an adapter that rebuilds the request from genai parts and reads
-// only text and function calls — see genaiSplitParts in
-// internal/provider/openai_completions.go, and the equivalent conversions in
-// anthropic.go and mistral.go. An InlineData part handed to those is dropped
-// without a word.
+//   - gemini hands genai.Content to the SDK unchanged.
+//   - ollama sends them in the message's images field.
+//   - openai and agentgateway send image_url / input_image data URLs. (The
+//     gateway's Gemini routes use the native Gemini client.)
+//
+// Those adapters also resend without the images when a model rejects them, so
+// a text-only model behind one of these providers is safe; see
+// generateWithImageFallback in internal/provider/images.go.
+//
+// The remaining providers stay off: anthropic has its own conversion that drops
+// InlineData, and azure, mistral, openrouter and xai share a converter that
+// now sends images but are neither tested with them nor, apart from azure,
+// covered by the resend. An InlineData part handed to an adapter that does not
+// convert it is dropped without a word.
 //
 // It lives here rather than beside the adapters because piagent imports this
 // package and is walled off from internal/provider by TestPiagentStaysIsolated.
-//
-// This is not a statement about the model: a vision-capable model reached
-// through the OpenAI-compatible adapter still cannot be sent an image this
-// way. When an adapter learns to forward images, add its provider here.
 func providerForwardsInlineImages(providerName string) bool {
-	return providerName == "gemini"
+	switch providerName {
+	case "gemini", "ollama", "openai", "agentgateway":
+		return true
+	default:
+		return false
+	}
 }
