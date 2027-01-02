@@ -45,7 +45,7 @@ Afterwards run `task --version` again. If it is not found, the install directory
 
 1. Find what the project already runs: README, CI, Makefile, package scripts. A task wraps a command the project trusts.
 2. Write the tasks.
-3. Prove each one. `task --list` shows what users see, `task --dry <name>` prints the commands after templating, then run it. For slow or destructive tasks, stop at `--dry` and say so.
+3. Prove each one. `task --list` shows what users see, `task --dry <name>` prints the commands after templating, then run it. For slow or destructive tasks, stop at `--dry` and say so. A dry run still executes the `sh:` of variables, also in included Taskfiles: read those first, and skip the dry run if one of them changes something.
 4. Make the docs and CI call the tasks, so each command is defined once.
 
 ## A starting point
@@ -60,7 +60,7 @@ tasks:
   default:
     desc: List the tasks
     silent: true
-    cmd: task --list
+    cmd: '"{{.TASK_EXE}}" --list'
 
   check:
     desc: Vet, then test
@@ -93,8 +93,8 @@ tasks:
 - **`sources` with `generates` skips work that is up to date.** Task stores fingerprints in `.task/`; git-ignore it. Do not put `sources` on tests. Use `status:` when "done" is a state rather than a file. `task --force` runs regardless.
 - **Quote for YAML.** A value that contains `: ` or starts with `{{`, `*`, `&`, `!`, `[` or `{` needs quotes. Single quotes suit templates, which use double quotes inside.
 - **Say what is needed** with `requires` and `preconditions`, and use `prompt` before something destructive (`task --yes` answers it).
-- **Clean up with `defer`.** It runs when the task ends, also after a failure. Put it before the command it cleans up after.
-- **Keep secrets out of the file.** Read them from the environment or a git-ignored `dotenv` file.
+- **Clean up with `defer`.** It runs when the task ends, also after a failure. Put it before the command it cleans up after, and delete only what this task created.
+- **Keep secrets out of the file.** Read them from the environment or a git-ignored `dotenv` file. `secret: true` masks the command Task prints, not what the command itself prints, so never echo a secret.
 
 ## Schema, version 3
 
@@ -126,7 +126,7 @@ vars:
   COMMIT: {sh: git rev-parse HEAD}           # output of a command
   COPY: {ref: .NAME}                         # reference, keeps the type
   CONFIG: {map: {db: postgres}}              # map
-  TOKEN: {sh: cat token.txt, secret: true}   # shown as ***** in logs
+  TOKEN: {sh: cat token.txt, secret: true}   # ***** in Task's own log only
   LABEL: '{{.NAME}}-{{.COMMIT}}'             # may use variables defined above
 ```
 
@@ -154,7 +154,7 @@ vars:
 
 ```yaml
 cmds:
-  - defer: rm -rf tmp
+  - defer: echo "done"             # runs at the end, even if a step fails or is skipped
   - cmd: ./deploy.sh
     timeout: 5m                     # Go duration; a timeout is a failure
     if: '[ "$CI" = "true" ]'        # skipped when false
@@ -168,7 +168,7 @@ cmds:
     cmd: echo {{.ITEM.OS}}/{{.ITEM.ARCH}}
 ```
 
-**Special variables:** `{{.CLI_ARGS}}` (all after `--`), `{{.ROOT_DIR}}`, `{{.TASKFILE_DIR}}`, `{{.USER_WORKING_DIR}}` (where the user ran `task`), `{{.TASK}}`.
+**Special variables:** `{{.CLI_ARGS}}` (all after `--`), `{{.ROOT_DIR}}`, `{{.TASKFILE_DIR}}`, `{{.USER_WORKING_DIR}}` (where the user ran `task`), `{{.TASK}}`, `{{.TASK_EXE}}` (the Task program that is running; use it to call Task from a command, as `task` may be another program).
 
 ## Debugging
 
