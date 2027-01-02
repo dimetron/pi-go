@@ -1,6 +1,6 @@
 package extension
 
-// providerForwardsInlineImages reports whether the model adapter behind a
+// ProviderForwardsInlineImages reports whether the model adapter behind a
 // provider puts genai InlineData image parts on the wire.
 //
 //   - gemini hands genai.Content to the SDK unchanged.
@@ -20,7 +20,7 @@ package extension
 //
 // It lives here rather than beside the adapters because piagent imports this
 // package and is walled off from internal/provider by TestPiagentStaysIsolated.
-func providerForwardsInlineImages(providerName string) bool {
+func ProviderForwardsInlineImages(providerName string) bool {
 	switch providerName {
 	case "gemini", "ollama", "openai", "agentgateway":
 		return true
