@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,17 +32,17 @@ func readImageRequest() *model.LLMRequest {
 	}}
 }
 
-// imageServer records request bodies. It answers 400 to any body containing
-// the image when reject is set, and a valid reply otherwise.
-func imageServer(t *testing.T, reject bool, reply string) (string, *[]string) {
+// imageServer records request bodies. It answers with status reject to any body
+// containing the image when reject is not 0, and a valid reply otherwise.
+func imageServer(t *testing.T, reject int, reply string) (string, *[]string) {
 	t.Helper()
 	var bodies []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		bodies = append(bodies, string(b))
 		w.Header().Set("Content-Type", "application/json")
-		if reject && strings.Contains(string(b), base64.StdEncoding.EncodeToString(testImage)) {
-			w.WriteHeader(http.StatusBadRequest)
+		if reject != 0 && strings.Contains(string(b), base64.StdEncoding.EncodeToString(testImage)) {
+			w.WriteHeader(reject)
 			_, _ = io.WriteString(w, `{"error":{"message":"this model does not support image input"}}`)
 			return
 		}
@@ -130,7 +132,7 @@ func TestImagesReachTheWire(t *testing.T) {
 	encoded := base64.StdEncoding.EncodeToString(testImage)
 	for name, tc := range imageModels(t) {
 		t.Run(name, func(t *testing.T) {
-			url, bodies := imageServer(t, false, tc.reply)
+			url, bodies := imageServer(t, 0, tc.reply)
 			llm, err := tc.build(url)
 			if err != nil {
 				t.Fatal(err)
@@ -160,26 +162,59 @@ func TestImagesReachTheWire(t *testing.T) {
 // extra request instead of failing every later step of the session.
 func TestImageRejectionRetriesWithoutImage(t *testing.T) {
 	for name, tc := range imageModels(t) {
-		t.Run(name, func(t *testing.T) {
-			url, bodies := imageServer(t, true, tc.reply)
-			llm, err := tc.build(url)
-			if err != nil {
-				t.Fatal(err)
-			}
-			req := readImageRequest()
-			if got := generateText(t, llm, req); got != "ok" {
-				t.Errorf("reply = %q, want ok", got)
-			}
-			if len(*bodies) != 2 {
-				t.Fatalf("requests = %d, want 2", len(*bodies))
-			}
-			if !strings.Contains((*bodies)[1], imageRejectedNote) {
-				t.Errorf("retry does not tell the model the image is missing: %s", (*bodies)[1])
-			}
-			if len(genaiImages(req.Contents[2].Parts)) != 1 {
-				t.Error("the caller's request was modified")
-			}
-		})
+		for _, status := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge} {
+			t.Run(fmt.Sprintf("%s %d", name, status), func(t *testing.T) {
+				url, bodies := imageServer(t, status, tc.reply)
+				llm, err := tc.build(url)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := readImageRequest()
+				if got := generateText(t, llm, req); got != "ok" {
+					t.Errorf("reply = %q, want ok", got)
+				}
+				if len(*bodies) != 2 {
+					t.Fatalf("requests = %d, want 2", len(*bodies))
+				}
+				if !strings.Contains((*bodies)[1], imageRejectedNote) {
+					t.Errorf("retry does not tell the model the image is missing: %s", (*bodies)[1])
+				}
+				if len(genaiImages(req.Contents[2].Parts)) != 1 {
+					t.Error("the caller's request was modified")
+				}
+			})
+		}
+	}
+}
+
+// TestOllamaSingleImageLimitFallsBack covers parallel read_image calls on a
+// model that takes one image: Ollama answers 500, which no status rule matches.
+func TestOllamaSingleImageLimitFallsBack(t *testing.T) {
+	var images []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		n := strings.Count(string(b), base64.StdEncoding.EncodeToString(testImage))
+		images = append(images, n)
+		w.Header().Set("Content-Type", "application/json")
+		if n > 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"error":"this model only supports one image while more than one image requested"}`)
+			return
+		}
+		_, _ = io.WriteString(w, ollamaReply)
+	}))
+	t.Cleanup(srv.Close)
+	llm, err := NewOllama(context.Background(), OllamaRouting{Model: "m", BaseURL: srv.URL}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := readImageRequest()
+	req.Contents[2].Parts = append(req.Contents[2].Parts, genai.NewPartFromBytes(testImage, "image/png"))
+	if got := generateText(t, llm, req); got != "ok" {
+		t.Errorf("reply = %q, want ok", got)
+	}
+	if !slices.Equal(images, []int{2, 0}) {
+		t.Errorf("images per request = %v, want [2 0]", images)
 	}
 }
 

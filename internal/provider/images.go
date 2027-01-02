@@ -90,12 +90,16 @@ func generateWithImageFallback(
 // imageRejections are the failures that may mean "no images here". They are
 // matched as text because streaming failures reach this layer as text. The
 // statuses carry the decision: openai-go keeps the provider's message out of its
-// error string. "image input" is how a local Ollama words it, under a 500.
+// error string. 413 is here because an image can push a request over a gateway's
+// size limit when the text alone fits. The last two are how a local Ollama words
+// it, under a 500: no image support, and several images where one is allowed.
 var imageRejections = []string{
 	"400 bad request",
+	"413 request entity too large",
 	"415 unsupported media type",
 	"422 unprocessable entity",
 	"image input",
+	"only supports one image",
 }
 
 // imageRejected reports whether err may be a provider refusing an image. A 400
