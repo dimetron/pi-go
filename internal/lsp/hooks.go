@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -66,6 +67,10 @@ func BuildLSPAfterToolCallback(mgr *Manager) llmagent.AfterToolCallback {
 
 		// Get LSP server for this file type.
 		srv, srvErr := mgr.ServerFor(filePath)
+		if errors.Is(srvErr, ErrInstalling) || errors.Is(srvErr, ErrInstallFailed) {
+			// The installer has told the user; do not repeat it on every edit.
+			return result, nil
+		}
 		if srvErr != nil {
 			warnf("lsp hook: server for %s: %v", filePath, srvErr)
 			return result, nil

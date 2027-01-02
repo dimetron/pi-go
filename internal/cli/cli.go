@@ -825,7 +825,7 @@ func runNonInteractive(
 
 	instruction := buildNonInteractiveInstruction(palaceContext)
 
-	lspMgr := lsp.NewManager(nil)
+	lspMgr := newLSPManager(&cfg)
 	defer lspMgr.Shutdown()
 
 	// The recorder reads its session at call time, so recording starts from
@@ -1273,6 +1273,15 @@ func resolveLSPMode() tools.LSPMode {
 		fmt.Fprintf(os.Stderr, "pi-go: warning: unknown --lsp value %q; using %q\n", flagLSP, mode)
 	}
 	return mode
+}
+
+// newLSPManager builds the language server manager. With --lsp off nothing is
+// installed either; a server that is already there still checks edits.
+func newLSPManager(cfg *config.Config) *lsp.Manager {
+	mode, _ := tools.ParseLSPMode(flagLSP)
+	return lsp.NewManager(&lsp.ManagerConfig{
+		AutoInstall: cfg.LSPAutoInstall() && mode != tools.LSPOff,
+	})
 }
 
 // palaceHasContent reports whether the palace holds at least one drawer.

@@ -244,6 +244,15 @@ type InitializeParams struct {
 	ProcessID    int                `json:"processId"`
 	RootURI      string             `json:"rootUri"`
 	Capabilities ClientCapabilities `json:"capabilities"`
+	// WorkspaceFolders repeats the root. rootUri is deprecated, and ty ignores
+	// it: without a folder it checks the process's working directory instead.
+	WorkspaceFolders []WorkspaceFolder `json:"workspaceFolders,omitempty"`
+}
+
+// WorkspaceFolder is one root of a workspace.
+type WorkspaceFolder struct {
+	URI  string `json:"uri"`
+	Name string `json:"name"`
 }
 
 // ClientCapabilities declares client features.

@@ -183,7 +183,10 @@ func (s *Server) CodeActions(ctx context.Context, file string, startLine, startC
 	return actions, nil
 }
 
-// NotifyChange sends a didChange notification for an already-open file.
+// NotifyChange tells the server that file now holds content. A file the server
+// has not been told about yet is opened with that content: a server ignores
+// didChange for a document that is not open, which would leave it answering
+// from the text it read at startup.
 func (s *Server) NotifyChange(file string, content string) error {
 	uri := fileURI(file)
 	s.mu.Lock()
@@ -191,9 +194,24 @@ func (s *Server) NotifyChange(file string, content string) error {
 	s.opened[uri] = ver
 	s.mu.Unlock()
 
+	if ver == 1 {
+		return s.notifyOpen(uri, content)
+	}
 	return s.client.Notify("textDocument/didChange", DidChangeTextDocumentParams{
 		TextDocument:   VersionedTextDocumentIdentifier{URI: uri, Version: ver},
 		ContentChanges: []TextDocumentContentChangeEvent{{Text: content}},
+	})
+}
+
+// notifyOpen sends didOpen for version 1 of a document.
+func (s *Server) notifyOpen(uri, content string) error {
+	return s.client.Notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        uri,
+			LanguageID: s.language,
+			Version:    1,
+			Text:       content,
+		},
 	})
 }
 
@@ -230,14 +248,7 @@ func (s *Server) ensureOpen(file string) error {
 		return fmt.Errorf("reading file for didOpen: %w", err)
 	}
 
-	return s.client.Notify("textDocument/didOpen", DidOpenTextDocumentParams{
-		TextDocument: TextDocumentItem{
-			URI:        uri,
-			LanguageID: s.language,
-			Version:    1,
-			Text:       string(content),
-		},
-	})
+	return s.notifyOpen(uri, string(content))
 }
 
 // --- Manager ---
@@ -246,6 +257,11 @@ func (s *Server) ensureOpen(file string) error {
 type ManagerConfig struct {
 	Languages map[string]*LanguageConfig `json:"languages,omitempty"`
 	Disabled  []string                   `json:"disabled,omitempty"`
+
+	// AutoInstall installs a missing server the first time a file of its
+	// language is used, when the runtime that can install it is on PATH. It is
+	// off by default so that embedding the package never downloads anything.
+	AutoInstall bool `json:"autoInstall,omitempty"`
 }
 
 // Manager manages LSP server lifecycle — starting servers on demand,
@@ -255,6 +271,10 @@ type Manager struct {
 	servers     map[string]*Server      // language+root → server
 	diagnostics map[string][]Diagnostic // uri → latest diagnostics
 	available   map[string]bool         // language → binary found
+	recipes     map[string]*recipe      // language → how to install its server
+	installs    map[string]error        // language → ErrInstalling or the failure
+	verified    map[string]bool         // language → recipe.present has passed
+	installer   *installer              // nil when automatic installs are off
 	mu          sync.Mutex
 }
 
@@ -262,47 +282,71 @@ type Manager struct {
 // It checks which language servers are installed and logs warnings for missing ones.
 func NewManager(cfg *ManagerConfig) *Manager {
 	langs := DefaultLanguages()
+	recipes := defaultRecipes()
 
 	// Apply user overrides.
 	if cfg != nil {
 		maps.Copy(langs, cfg.Languages)
+		// A server the user configured is theirs to install.
+		for name := range cfg.Languages {
+			delete(recipes, name)
+		}
 		for _, name := range cfg.Disabled {
 			delete(langs, name)
+			delete(recipes, name)
 		}
 	}
 
 	// Check which servers are installed.
+	root := installRoot()
 	available := make(map[string]bool, len(langs))
 	for name, lcfg := range langs {
 		cmd := resolveCommand(lcfg.Command)
 		if cmd != "" {
 			lcfg.Command = cmd
 			available[name] = true
+			continue
+		}
+		// Use one that pi installed earlier.
+		if r := recipes[name]; r != nil {
+			if p := r.installed(root); p != "" {
+				langs[name] = r.configFor(lcfg, p)
+				available[name] = true
+			}
 		}
 	}
 
-	return &Manager{
+	m := &Manager{
 		languages:   langs,
 		servers:     make(map[string]*Server),
 		diagnostics: make(map[string][]Diagnostic),
 		available:   available,
+		recipes:     recipes,
+		installs:    make(map[string]error),
+		verified:    make(map[string]bool),
 	}
+	if cfg != nil && autoInstallAllowed(cfg.AutoInstall) && root != "" {
+		m.installer = newInstaller(root)
+	}
+	return m
 }
 
 // ServerFor returns a Server for the given file, starting one if needed.
-// Returns (nil, nil) if no language server is configured or installed for the file type.
+// Returns (nil, nil) if no language server is configured for the file type.
+// A missing server is installed in the background when that is enabled and
+// possible; until it is there, the error wraps ErrInstalling.
 func (m *Manager) ServerFor(filePath string) (*Server, error) {
+	m.mu.Lock()
 	lang := DetectLanguage(filePath, m.languages)
+	m.mu.Unlock()
 	if lang == "" {
 		return nil, nil
 	}
 
-	if !m.available[lang] {
-		return nil, fmt.Errorf("%s not found in PATH (install with: %s)",
-			m.languages[lang].Command, installHint(lang))
+	lcfg, err := m.ensureInstalled(lang)
+	if err != nil {
+		return nil, err
 	}
-
-	lcfg := m.languages[lang]
 
 	// Find project root.
 	absPath, err := filepath.Abs(filePath)
@@ -339,6 +383,73 @@ func (m *Manager) ServerFor(filePath string) (*Server, error) {
 	return srv, nil
 }
 
+// ensureInstalled returns the configuration to start lang's server with. When
+// the server is missing it starts an install, if it can, and returns an error
+// either way.
+func (m *Manager) ensureInstalled(lang string) (*LanguageConfig, error) {
+	m.mu.Lock()
+	lcfg, available := m.languages[lang], m.available[lang]
+	r, verified := m.recipes[lang], m.verified[lang]
+	m.mu.Unlock()
+
+	if available {
+		if m.installer == nil || r == nil || r.present == nil || verified {
+			return lcfg, nil
+		}
+		if r.present(m.installer.ctx, lcfg.Command) {
+			m.mu.Lock()
+			m.verified[lang] = true
+			m.mu.Unlock()
+			return lcfg, nil
+		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.installs[lang]; err != nil {
+		return nil, err
+	}
+	if m.verified[lang] || (!available && m.available[lang]) {
+		// An install finished since the first look.
+		return m.languages[lang], nil
+	}
+	if m.installer == nil || r == nil || m.installer.ctx.Err() != nil || !r.runtimeAvailable() {
+		return nil, fmt.Errorf("%s not found in PATH (install with: %s)", lcfg.Command, installHint(lang))
+	}
+	err := fmt.Errorf("%w: %s, try again in a minute", ErrInstalling, r.label())
+	m.installs[lang] = err
+	m.installer.wg.Add(1)
+	go m.runInstall(lang, r)
+	return nil, err
+}
+
+// runInstall installs lang's server and makes it available.
+func (m *Manager) runInstall(lang string, r *recipe) {
+	in := m.installer
+	defer in.wg.Done()
+
+	in.notify("installing %s for %s files; this happens once", r.label(), lang)
+	command, err := in.install(r)
+	if err != nil {
+		m.mu.Lock()
+		m.installs[lang] = fmt.Errorf("%w: %s (install with: %s)", ErrInstallFailed, r.label(), installHint(lang))
+		m.mu.Unlock()
+		if in.ctx.Err() == nil {
+			in.notify("could not install %s: %v. To install it yourself: %s. To stop automatic installs, set \"lsp\": {\"autoInstall\": false} in ~/.pi-go/config.json",
+				r.label(), err, installHint(lang))
+		}
+		return
+	}
+
+	m.mu.Lock()
+	m.languages[lang] = r.configFor(m.languages[lang], command)
+	m.available[lang] = true
+	m.verified[lang] = true
+	delete(m.installs, lang)
+	m.mu.Unlock()
+	in.notify("%s is installed", r.label())
+}
+
 // CachedDiagnostics returns the latest diagnostics for a file URI.
 func (m *Manager) CachedDiagnostics(fileURI string) []Diagnostic {
 	m.mu.Lock()
@@ -348,19 +459,22 @@ func (m *Manager) CachedDiagnostics(fileURI string) []Diagnostic {
 
 // Languages returns the configured language map (for inspection/testing).
 func (m *Manager) Languages() map[string]*LanguageConfig {
-	return m.languages
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return maps.Clone(m.languages)
 }
 
 // Available returns whether a language server binary was found.
 func (m *Manager) Available(lang string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.available[lang]
 }
 
 // AvailableLanguages returns the languages whose server binary was found, sorted.
-// Callers use it to decide whether registering the LSP tools is worth the
-// context they cost: seven tool declarations are ~1.4k tokens on every request,
-// and in a checkout with no server installed every call they enable fails.
 func (m *Manager) AvailableLanguages() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	langs := make([]string, 0, len(m.available))
 	for name, ok := range m.available {
 		if ok {
@@ -373,8 +487,22 @@ func (m *Manager) AvailableLanguages() []string {
 
 // AnyAvailable reports whether at least one language server is installed.
 func (m *Manager) AnyAvailable() bool {
-	for _, ok := range m.available {
-		if ok {
+	return len(m.AvailableLanguages()) > 0
+}
+
+// AnyUsable reports whether at least one language server is installed or can be
+// installed on first use. Callers use it to decide whether registering the LSP
+// tools is worth the context they cost: seven tool declarations are ~1.4k
+// tokens on every request, and with no server every call they enable fails.
+func (m *Manager) AnyUsable() bool {
+	if m.AnyAvailable() {
+		return true
+	}
+	if m.installer == nil {
+		return false
+	}
+	for _, r := range m.recipes {
+		if r.runtimeAvailable() {
 			return true
 		}
 	}
@@ -383,6 +511,14 @@ func (m *Manager) AnyAvailable() bool {
 
 // Shutdown gracefully shuts down all running servers.
 func (m *Manager) Shutdown() {
+	if m.installer != nil {
+		// Under the lock, so that no install starts once the wait has begun.
+		m.mu.Lock()
+		m.installer.cancel()
+		m.mu.Unlock()
+		m.installer.wait()
+	}
+
 	m.mu.Lock()
 	servers := make(map[string]*Server, len(m.servers))
 	maps.Copy(servers, m.servers)
@@ -396,17 +532,20 @@ func (m *Manager) Shutdown() {
 
 // startServer launches an LSP server process and completes the initialize handshake.
 func (m *Manager) startServer(_ string, lcfg *LanguageConfig, root string) (*Server, error) {
-	client, err := NewClient(lcfg.Command, lcfg.Args...)
+	client, err := newClient(m.cacheDiagnostics, lcfg.Command, lcfg.Args...)
 	if err != nil {
 		return nil, err
 	}
 
-	rootURI := pathToURI(root)
+	// Resolved like the file URIs are: a root that still contains a symlink
+	// makes the server treat every file as outside its workspace.
+	rootURI := fileURI(root)
 
 	// Send initialize request.
 	initParams := InitializeParams{
-		ProcessID: os.Getpid(),
-		RootURI:   rootURI,
+		ProcessID:        os.Getpid(),
+		RootURI:          rootURI,
+		WorkspaceFolders: []WorkspaceFolder{{URI: rootURI, Name: filepath.Base(root)}},
 		Capabilities: ClientCapabilities{
 			TextDocument: &TextDocumentClientCapabilities{
 				Synchronization: &TextDocumentSyncClientCapabilities{DidSave: true},
@@ -443,19 +582,21 @@ func (m *Manager) startServer(_ string, lcfg *LanguageConfig, root string) (*Ser
 		opened:   make(map[string]int),
 	}
 
-	// Set up diagnostic caching from server notifications.
-	client.NotificationHandler = func(method string, params json.RawMessage) {
-		if method == "textDocument/publishDiagnostics" {
-			var dp PublishDiagnosticsParams
-			if err := json.Unmarshal(params, &dp); err == nil {
-				m.mu.Lock()
-				m.diagnostics[dp.URI] = dp.Diagnostics
-				m.mu.Unlock()
-			}
-		}
-	}
-
 	return srv, nil
+}
+
+// cacheDiagnostics records the diagnostics a server pushes.
+func (m *Manager) cacheDiagnostics(method string, params json.RawMessage) {
+	if method != "textDocument/publishDiagnostics" {
+		return
+	}
+	var dp PublishDiagnosticsParams
+	if err := json.Unmarshal(params, &dp); err != nil {
+		return
+	}
+	m.mu.Lock()
+	m.diagnostics[dp.URI] = dp.Diagnostics
+	m.mu.Unlock()
 }
 
 // --- Helpers ---
@@ -520,8 +661,8 @@ func resolveCommand(cmd string) string {
 func installHint(lang string) string {
 	hints := map[string]string{
 		"go":         "go install golang.org/x/tools/gopls@latest",
-		"typescript": "npm install -g typescript-language-server typescript",
-		"python":     "uvx ruff server -s",
+		"typescript": "npm install -g typescript-language-server typescript@5",
+		"python":     "install uv (https://docs.astral.sh/uv/); pi then runs ty through uvx",
 		"rust":       "rustup component add rust-analyzer",
 		"java":       "brew install jdtls",
 	}

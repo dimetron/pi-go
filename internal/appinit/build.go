@@ -161,7 +161,7 @@ func Build(o Options) (*Runtime, error) {
 		}
 	}
 	all = append(all, o.ExtraTools...)
-	if o.LSP != nil && o.LSP.AnyAvailable() {
+	if o.LSP != nil && o.LSP.AnyUsable() {
 		lspTools, lErr := tools.LSPToolsFor(o.LSP, o.Sandbox, o.LSPMode)
 		if lErr != nil {
 			return nil, fmt.Errorf("creating LSP tools: %w", lErr)
