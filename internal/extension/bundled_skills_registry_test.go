@@ -15,6 +15,7 @@ func TestBundledSkillsRegistered(t *testing.T) {
 		"osx-tuning",
 		"ponytail",
 		"rex-hunk-diff",
+		"taskfile",
 		"verify-agent-lifecycle",
 		"verify-goal-loop",
 		"verify-history-rewrite",
