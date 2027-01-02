@@ -23,7 +23,6 @@ type Client struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	stdout io.ReadCloser
-	stderr io.ReadCloser
 
 	nextID  atomic.Int64
 	writeMu sync.Mutex // protects stdin writes
@@ -40,6 +39,12 @@ type Client struct {
 // NewClient starts an LSP server subprocess and returns a client connected
 // to it via stdio. The caller must call Close() when done.
 func NewClient(command string, args ...string) (*Client, error) {
+	return newClient(nil, command, args...)
+}
+
+// newClient is NewClient with the notification handler in place before the
+// reader starts, so no early notification is missed.
+func newClient(onNotify func(method string, params json.RawMessage), command string, args ...string) (*Client, error) {
 	cmd := exec.Command(command, args...)
 
 	stdin, err := cmd.StdinPipe()
@@ -50,10 +55,8 @@ func NewClient(command string, args ...string) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("stdout pipe: %w", err)
 	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, fmt.Errorf("stderr pipe: %w", err)
-	}
+	// Stderr stays unset, which sends it to the null device. A pipe that nobody
+	// reads fills up, and the server then blocks on its next log line.
 
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("starting %s: %w", command, err)
@@ -63,9 +66,10 @@ func NewClient(command string, args ...string) (*Client, error) {
 		cmd:     cmd,
 		stdin:   stdin,
 		stdout:  stdout,
-		stderr:  stderr,
 		pending: make(map[int]chan *Response),
 		done:    make(chan struct{}),
+
+		NotificationHandler: onNotify,
 	}
 
 	go c.readLoop()

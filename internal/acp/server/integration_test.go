@@ -20,6 +20,8 @@ import (
 var piBinary string
 
 func TestMain(m *testing.M) {
+	// A test that edits a source file must not install a language server.
+	os.Setenv("PI_LSP_AUTO_INSTALL", "0")
 	code, err := buildAndRun(m)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

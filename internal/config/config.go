@@ -183,6 +183,7 @@ type Config struct {
 	Palace      *PalaceConfig              `json:"palace,omitempty"`
 	A2A         *A2AConfig                 `json:"a2a,omitempty"`
 	LLMS        *LLMSConfig                `json:"llms,omitempty"`
+	LSP         *LSPConfig                 `json:"lsp,omitempty"`
 	// ReroutedLLMS names the MCP servers whose URL is an llms.txt index and
 	// which were therefore given a fetch_docs source during load.
 	ReroutedLLMS []string `json:"-"`
@@ -192,6 +193,18 @@ type Config struct {
 	// into the global config file by an unrelated operation such as
 	// SaveDefaultRole. Read both together with LLMSSources.
 	InferredLLMS []LLMSSource `json:"-"`
+}
+
+// LSPConfig holds settings for the language servers.
+type LSPConfig struct {
+	// AutoInstall installs a missing language server on first use, when the
+	// language's runtime is on PATH. Unset means on.
+	AutoInstall *bool `json:"autoInstall,omitempty"`
+}
+
+// LSPAutoInstall reports whether missing language servers may be installed.
+func (c *Config) LSPAutoInstall() bool {
+	return c.LSP == nil || c.LSP.AutoInstall == nil || *c.LSP.AutoInstall
 }
 
 // PalaceConfig holds settings for the MemPalace memory system.

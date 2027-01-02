@@ -750,6 +750,34 @@ command does not stop another program from doing the same thing. ACP and codex
 subagents run their own tools outside pi-go's tool layer, so these rules do not
 cover them.
 
+### Language servers
+
+pi checks edits with the language's own server. If the server is missing, pi
+installs it in the background the first time it touches a file of that language,
+provided the runtime is on `PATH`:
+
+| Files | Server | Installed with | Where |
+|---|---|---|---|
+| Go | gopls | `go` | `~/.pi-go/lsp` |
+| TypeScript, JavaScript | typescript-language-server | `bun`, else `npx`, else `npm` | `~/.pi-go/lsp` |
+| Python | ty | `uvx` if present, otherwise `python3 -m pip` | uv's cache, or `~/.pi-go/lsp` |
+| Rust | rust-analyzer | `rustup component add` | the active toolchain |
+| Java | jdtls | not automatic: `brew install jdtls` | |
+
+The TypeScript server runs on Node, or on bun if there is no Node. A server that
+is already on `PATH` is used as it is. Versions are pinned, except for ty under
+`uvx` and rust-analyzer, which follows the toolchain. A failed install is
+reported once and not retried until the next start.
+
+Nothing is installed with `--lsp off`. To turn installs off for good, put this
+in `~/.pi-go/config.json`, or set `PI_LSP_AUTO_INSTALL=0`:
+
+```json
+{ "lsp": { "autoInstall": false } }
+```
+
+With installs off, `uvx` runs ty only if it is already in uv's cache.
+
 ### Provider base URLs
 
 Self-hosted or LAN endpoints can be declared in config instead of exported in every shell:

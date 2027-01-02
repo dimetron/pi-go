@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 )
 
 // Server wraps a Client with higher-level LSP operations.
@@ -18,8 +19,13 @@ type Server struct {
 	client   *Client
 	language string
 	rootURI  string
-	opened   map[string]int // uri → version
-	mu       sync.Mutex
+	opened   map[string]int // uri → version the server has
+	mu       sync.Mutex     // guards opened
+
+	// docMu makes reading a document and sending it one step, so that versions
+	// reach the server in order. It is apart from mu because a send blocks
+	// when the server stops reading, and Close must still get through.
+	docMu sync.Mutex
 }
 
 // Diagnostics requests diagnostics for a file.
@@ -183,18 +189,51 @@ func (s *Server) CodeActions(ctx context.Context, file string, startLine, startC
 	return actions, nil
 }
 
-// NotifyChange sends a didChange notification for an already-open file.
+// NotifyChange tells the server that file now holds content. A file the server
+// has not been told about yet is opened with that content: a server ignores
+// didChange for a document that is not open, which would leave it answering
+// from the text it read at startup.
 func (s *Server) NotifyChange(file string, content string) error {
-	uri := fileURI(file)
+	s.docMu.Lock()
+	defer s.docMu.Unlock()
+	return s.sendDocument(fileURI(file), content)
+}
+
+// sendDocument sends the next version of a document: didOpen for the first,
+// didChange after that. The version counts only once it is sent. The caller
+// holds docMu.
+func (s *Server) sendDocument(uri, content string) error {
+	ver := s.version(uri) + 1
+	var err error
+	if ver == 1 {
+		err = s.client.Notify("textDocument/didOpen", DidOpenTextDocumentParams{
+			TextDocument: TextDocumentItem{
+				URI:        uri,
+				LanguageID: s.language,
+				Version:    ver,
+				Text:       content,
+			},
+		})
+	} else {
+		err = s.client.Notify("textDocument/didChange", DidChangeTextDocumentParams{
+			TextDocument:   VersionedTextDocumentIdentifier{URI: uri, Version: ver},
+			ContentChanges: []TextDocumentContentChangeEvent{{Text: content}},
+		})
+	}
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
-	ver := s.opened[uri] + 1
 	s.opened[uri] = ver
 	s.mu.Unlock()
+	return nil
+}
 
-	return s.client.Notify("textDocument/didChange", DidChangeTextDocumentParams{
-		TextDocument:   VersionedTextDocumentIdentifier{URI: uri, Version: ver},
-		ContentChanges: []TextDocumentContentChangeEvent{{Text: content}},
-	})
+// version returns the version of a document the server has, 0 if none.
+func (s *Server) version(uri string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.opened[uri]
 }
 
 // Close sends didClose for all open files.
@@ -217,27 +256,17 @@ func (s *Server) Close() error {
 // ensureOpen sends didOpen for a file if not already opened.
 func (s *Server) ensureOpen(file string) error {
 	uri := fileURI(file)
-	s.mu.Lock()
-	if _, ok := s.opened[uri]; ok {
-		s.mu.Unlock()
+	s.docMu.Lock()
+	defer s.docMu.Unlock()
+	if s.version(uri) > 0 {
 		return nil
 	}
-	s.opened[uri] = 1
-	s.mu.Unlock()
-
 	content, err := os.ReadFile(file)
 	if err != nil {
 		return fmt.Errorf("reading file for didOpen: %w", err)
 	}
 
-	return s.client.Notify("textDocument/didOpen", DidOpenTextDocumentParams{
-		TextDocument: TextDocumentItem{
-			URI:        uri,
-			LanguageID: s.language,
-			Version:    1,
-			Text:       string(content),
-		},
-	})
+	return s.sendDocument(uri, string(content))
 }
 
 // --- Manager ---
@@ -246,6 +275,12 @@ func (s *Server) ensureOpen(file string) error {
 type ManagerConfig struct {
 	Languages map[string]*LanguageConfig `json:"languages,omitempty"`
 	Disabled  []string                   `json:"disabled,omitempty"`
+
+	// AutoInstall installs a missing server the first time a file of its
+	// language is used, when the runtime that can install it is on PATH. It is
+	// off by default so that embedding the package never downloads anything;
+	// uvx then runs ty only from its cache.
+	AutoInstall bool `json:"autoInstall,omitempty"`
 }
 
 // Manager manages LSP server lifecycle — starting servers on demand,
@@ -255,6 +290,10 @@ type Manager struct {
 	servers     map[string]*Server      // language+root → server
 	diagnostics map[string][]Diagnostic // uri → latest diagnostics
 	available   map[string]bool         // language → binary found
+	recipes     map[string]*recipe      // language → how to install its server
+	installs    map[string]error        // language → ErrInstalling or the failure
+	verified    map[string]bool         // language → recipe.present has passed
+	installer   *installer
 	mu          sync.Mutex
 }
 
@@ -262,22 +301,52 @@ type Manager struct {
 // It checks which language servers are installed and logs warnings for missing ones.
 func NewManager(cfg *ManagerConfig) *Manager {
 	langs := DefaultLanguages()
+	recipes := defaultRecipes()
 
 	// Apply user overrides.
 	if cfg != nil {
 		maps.Copy(langs, cfg.Languages)
+		// A server the user configured is theirs to install.
+		for name := range cfg.Languages {
+			delete(recipes, name)
+		}
 		for _, name := range cfg.Disabled {
 			delete(langs, name)
+			delete(recipes, name)
 		}
 	}
 
 	// Check which servers are installed.
+	root := installRoot()
+	install := cfg != nil && autoInstallAllowed(cfg.AutoInstall) && root != ""
 	available := make(map[string]bool, len(langs))
+	verified := make(map[string]bool)
 	for name, lcfg := range langs {
+		r := recipes[name]
+		// A server that is installed by itself wins over a command that would
+		// download it.
+		if r != nil && lcfg.Command != r.server {
+			if p := resolveCommand(r.server); p != "" {
+				langs[name] = r.configFor(lcfg, p)
+				available[name], verified[name] = true, true
+				continue
+			}
+		}
 		cmd := resolveCommand(lcfg.Command)
 		if cmd != "" {
 			lcfg.Command = cmd
+			if r != nil && !install {
+				lcfg.Args = slices.Concat(r.offline, lcfg.Args)
+			}
 			available[name] = true
+			continue
+		}
+		// Use one that pi installed earlier.
+		if r != nil {
+			if p := r.installed(root); p != "" {
+				langs[name] = r.configFor(lcfg, p)
+				available[name] = true
+			}
 		}
 	}
 
@@ -286,23 +355,29 @@ func NewManager(cfg *ManagerConfig) *Manager {
 		servers:     make(map[string]*Server),
 		diagnostics: make(map[string][]Diagnostic),
 		available:   available,
+		recipes:     recipes,
+		installs:    make(map[string]error),
+		verified:    verified,
+		installer:   newInstaller(root, install),
 	}
 }
 
 // ServerFor returns a Server for the given file, starting one if needed.
-// Returns (nil, nil) if no language server is configured or installed for the file type.
+// Returns (nil, nil) if no language server is configured for the file type.
+// A missing server is installed in the background when that is enabled and
+// possible; until it is there, the error wraps ErrInstalling.
 func (m *Manager) ServerFor(filePath string) (*Server, error) {
+	m.mu.Lock()
 	lang := DetectLanguage(filePath, m.languages)
+	m.mu.Unlock()
 	if lang == "" {
 		return nil, nil
 	}
 
-	if !m.available[lang] {
-		return nil, fmt.Errorf("%s not found in PATH (install with: %s)",
-			m.languages[lang].Command, installHint(lang))
+	lcfg, err := m.ensureInstalled(lang)
+	if err != nil {
+		return nil, err
 	}
-
-	lcfg := m.languages[lang]
 
 	// Find project root.
 	absPath, err := filepath.Abs(filePath)
@@ -339,6 +414,115 @@ func (m *Manager) ServerFor(filePath string) (*Server, error) {
 	return srv, nil
 }
 
+// ensureInstalled returns the configuration to start lang's server with. When
+// the server is missing it starts an install, if it can, and returns an error
+// either way. It never waits longer than presentWait.
+func (m *Manager) ensureInstalled(lang string) (*LanguageConfig, error) {
+	m.mu.Lock()
+	lcfg, r := m.languages[lang], m.recipes[lang]
+	err, available := m.installs[lang], m.available[lang]
+	if err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
+	if available && (r == nil || r.present == nil || m.verified[lang]) {
+		m.mu.Unlock()
+		return lcfg, nil
+	}
+	if (m.installer != nil && m.installer.ctx.Err() != nil) || (!available && !m.canInstall(r)) {
+		m.mu.Unlock()
+		return nil, notFoundError(lang, lcfg.Command)
+	}
+	err = fmt.Errorf("%w: %s, try again in a minute", ErrInstalling, r.label())
+	m.installs[lang] = err
+	m.installer.wg.Add(1)
+	m.mu.Unlock()
+
+	if !available {
+		go m.runInstall(lang, r)
+		return nil, err
+	}
+
+	// The command is there, but it may be only a stand-in for the server.
+	checked := make(chan struct{})
+	go m.checkPresent(lang, r, lcfg.Command, checked)
+	select {
+	case <-checked:
+	case <-time.After(presentWait):
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.installs[lang]; err != nil {
+		return nil, err
+	}
+	return m.languages[lang], nil
+}
+
+func (m *Manager) canInstall(r *recipe) bool {
+	return m.installer != nil && m.installer.enabled && r != nil && r.runtimeAvailable()
+}
+
+func notFoundError(lang, command string) error {
+	return fmt.Errorf("%s not found in PATH (install with: %s)", command, installHint(lang))
+}
+
+// checkPresent runs the recipe's check, closes checked once the answer is
+// recorded, and installs the server if it is not there.
+func (m *Manager) checkPresent(lang string, r *recipe, command string, checked chan<- struct{}) {
+	present := r.present(m.installer.ctx, command)
+	install := !present && m.canInstall(r)
+	m.mu.Lock()
+	switch {
+	case present:
+		m.verified[lang] = true
+		delete(m.installs, lang)
+	case !install:
+		m.installs[lang] = notFoundError(lang, r.server)
+	}
+	m.mu.Unlock()
+	close(checked)
+	if install {
+		m.runInstall(lang, r)
+		return
+	}
+	m.installer.wg.Done()
+}
+
+// runInstall installs lang's server and makes it available.
+func (m *Manager) runInstall(lang string, r *recipe) {
+	in := m.installer
+	defer in.wg.Done()
+
+	if in.ctx.Err() == nil {
+		in.notify("installing %s for %s files; this happens once", r.label(), lang)
+	}
+	command, err := in.install(r)
+	if err != nil {
+		m.mu.Lock()
+		m.installs[lang] = fmt.Errorf("%w: %s (install with: %s)", ErrInstallFailed, r.label(), installHint(lang))
+		m.mu.Unlock()
+		if in.ctx.Err() == nil {
+			in.notify("could not install %s: %v. To install it yourself: %s. To stop automatic installs, set \"lsp\": {\"autoInstall\": false} in ~/.pi-go/config.json",
+				r.label(), err, installHint(lang))
+		}
+		return
+	}
+
+	m.mu.Lock()
+	if r.provides != "" {
+		c := *m.languages[lang]
+		c.Command = command
+		m.languages[lang] = &c
+	} else {
+		m.languages[lang] = r.configFor(m.languages[lang], command)
+	}
+	m.available[lang] = true
+	m.verified[lang] = true
+	delete(m.installs, lang)
+	m.mu.Unlock()
+	in.notify("%s is installed", r.label())
+}
+
 // CachedDiagnostics returns the latest diagnostics for a file URI.
 func (m *Manager) CachedDiagnostics(fileURI string) []Diagnostic {
 	m.mu.Lock()
@@ -348,19 +532,22 @@ func (m *Manager) CachedDiagnostics(fileURI string) []Diagnostic {
 
 // Languages returns the configured language map (for inspection/testing).
 func (m *Manager) Languages() map[string]*LanguageConfig {
-	return m.languages
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return maps.Clone(m.languages)
 }
 
 // Available returns whether a language server binary was found.
 func (m *Manager) Available(lang string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.available[lang]
 }
 
 // AvailableLanguages returns the languages whose server binary was found, sorted.
-// Callers use it to decide whether registering the LSP tools is worth the
-// context they cost: seven tool declarations are ~1.4k tokens on every request,
-// and in a checkout with no server installed every call they enable fails.
 func (m *Manager) AvailableLanguages() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	langs := make([]string, 0, len(m.available))
 	for name, ok := range m.available {
 		if ok {
@@ -373,8 +560,19 @@ func (m *Manager) AvailableLanguages() []string {
 
 // AnyAvailable reports whether at least one language server is installed.
 func (m *Manager) AnyAvailable() bool {
-	for _, ok := range m.available {
-		if ok {
+	return len(m.AvailableLanguages()) > 0
+}
+
+// AnyUsable reports whether at least one language server is installed or can be
+// installed on first use. Callers use it to decide whether registering the LSP
+// tools is worth the context they cost: seven tool declarations are ~1.4k
+// tokens on every request, and with no server every call they enable fails.
+func (m *Manager) AnyUsable() bool {
+	if m.AnyAvailable() {
+		return true
+	}
+	for _, r := range m.recipes {
+		if m.canInstall(r) {
 			return true
 		}
 	}
@@ -383,6 +581,14 @@ func (m *Manager) AnyAvailable() bool {
 
 // Shutdown gracefully shuts down all running servers.
 func (m *Manager) Shutdown() {
+	if m.installer != nil {
+		// Under the lock, so that no install starts once the wait has begun.
+		m.mu.Lock()
+		m.installer.cancel()
+		m.mu.Unlock()
+		m.installer.wait()
+	}
+
 	m.mu.Lock()
 	servers := make(map[string]*Server, len(m.servers))
 	maps.Copy(servers, m.servers)
@@ -396,17 +602,20 @@ func (m *Manager) Shutdown() {
 
 // startServer launches an LSP server process and completes the initialize handshake.
 func (m *Manager) startServer(_ string, lcfg *LanguageConfig, root string) (*Server, error) {
-	client, err := NewClient(lcfg.Command, lcfg.Args...)
+	client, err := newClient(m.cacheDiagnostics, lcfg.Command, lcfg.Args...)
 	if err != nil {
 		return nil, err
 	}
 
-	rootURI := pathToURI(root)
+	// Resolved like the file URIs are: a root that still contains a symlink
+	// makes the server treat every file as outside its workspace.
+	rootURI := fileURI(root)
 
 	// Send initialize request.
 	initParams := InitializeParams{
-		ProcessID: os.Getpid(),
-		RootURI:   rootURI,
+		ProcessID:        os.Getpid(),
+		RootURI:          rootURI,
+		WorkspaceFolders: []WorkspaceFolder{{URI: rootURI, Name: filepath.Base(root)}},
 		Capabilities: ClientCapabilities{
 			TextDocument: &TextDocumentClientCapabilities{
 				Synchronization: &TextDocumentSyncClientCapabilities{DidSave: true},
@@ -443,19 +652,21 @@ func (m *Manager) startServer(_ string, lcfg *LanguageConfig, root string) (*Ser
 		opened:   make(map[string]int),
 	}
 
-	// Set up diagnostic caching from server notifications.
-	client.NotificationHandler = func(method string, params json.RawMessage) {
-		if method == "textDocument/publishDiagnostics" {
-			var dp PublishDiagnosticsParams
-			if err := json.Unmarshal(params, &dp); err == nil {
-				m.mu.Lock()
-				m.diagnostics[dp.URI] = dp.Diagnostics
-				m.mu.Unlock()
-			}
-		}
-	}
-
 	return srv, nil
+}
+
+// cacheDiagnostics records the diagnostics a server pushes.
+func (m *Manager) cacheDiagnostics(method string, params json.RawMessage) {
+	if method != "textDocument/publishDiagnostics" {
+		return
+	}
+	var dp PublishDiagnosticsParams
+	if err := json.Unmarshal(params, &dp); err != nil {
+		return
+	}
+	m.mu.Lock()
+	m.diagnostics[dp.URI] = dp.Diagnostics
+	m.mu.Unlock()
 }
 
 // --- Helpers ---
@@ -520,8 +731,8 @@ func resolveCommand(cmd string) string {
 func installHint(lang string) string {
 	hints := map[string]string{
 		"go":         "go install golang.org/x/tools/gopls@latest",
-		"typescript": "npm install -g typescript-language-server typescript",
-		"python":     "uvx ruff server -s",
+		"typescript": "npm install -g typescript-language-server typescript@5",
+		"python":     "install uv (https://docs.astral.sh/uv/); pi then runs ty through uvx",
 		"rust":       "rustup component add rust-analyzer",
 		"java":       "brew install jdtls",
 	}

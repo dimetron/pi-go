@@ -577,7 +577,7 @@ func runDeferredInitPhase2(ctx context.Context, cfg config.Config, cwd string, s
 	go func() {
 		defer wg.Done()
 		send("lsp", false)
-		mgr := lsp.NewManager(nil)
+		mgr := newLSPManager(&cfg)
 		// Only advertise the LSP tools when a server can actually answer them —
 		// see the matching note in cli.go. The manager itself is always kept:
 		// the after-tool callback and diagnostics plumbing cost nothing idle.

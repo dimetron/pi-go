@@ -272,7 +272,7 @@ Agent Types:
 ```
 LSP Manager
 ├── Protocol layer (JSON-RPC over stdio)
-├── Client (gopls, tsserver, ruff, rust-analyzer, jdtls)
+├── Client (gopls, tsserver, ty, rust-analyzer, jdtls)
 ├── Manager (lifecycle, caching)
 └── Hooks (AfterToolCallback integration)
 
@@ -289,9 +289,12 @@ Explicit Tools:
 **Supported Languages:**
 - **Go:** gopls
 - **TypeScript/JS:** typescript-language-server
-- **Python:** ruff (LSP mode)
+- **Python:** ty
 - **Rust:** rust-analyzer
 - **Java:** jdtls (Eclipse JDT Language Server)
+
+A missing server is installed on first use when its runtime is on `PATH`; see
+"Language servers" in the README.
 
 ---
 

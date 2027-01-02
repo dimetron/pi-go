@@ -52,6 +52,9 @@ func TestMain(m *testing.M) {
 	// applied. The tests of the trust gate itself clear this override.
 	os.Setenv("PI_TRUST_PROJECT", "1")
 
+	// A test that edits a source file must not install a language server.
+	os.Setenv("PI_LSP_AUTO_INSTALL", "0")
+
 	// lastSessionFile is a package-level var resolved from $HOME at init time,
 	// which happens before TestMain runs — setting HOME above cannot reach it.
 	// Repoint it explicitly so print-mode tests that do not already override it

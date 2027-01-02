@@ -525,7 +525,7 @@ func buildSessionResources(ctx context.Context, rt RuntimeConfig, cfg config.Con
 
 	bashSup := tools.NewBashSupervisor()
 	orch := newSessionOrchestrator(rt, cfg, cwd)
-	lspMgr := lsp.NewManager(nil)
+	lspMgr := lsp.NewManager(&lsp.ManagerConfig{AutoInstall: cfg.LSPAutoInstall()})
 
 	res := &sessionResources{bashSup: bashSup, memory: &sessionMemory{project: cwd}}
 	closeMemory := func() {}
